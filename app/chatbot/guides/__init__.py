@@ -33,23 +33,6 @@ UI_TARGETS: dict[str, dict[str, Any]] = {
     **COMMERCE_TARGETS,
 }
 
-ALLOWED_NAVIGATE_PATHS: tuple[str, ...] = (
-    "/",
-    "/artist",
-    "/concert",
-    "/album",
-    "/goods",
-    "/mypage",
-    "/mypage/account",
-    "/mypage/collection",
-    "/mypage/order",
-    "/mypage/ticket",
-    "/mypage/address",
-    "/cart",
-    "/alert",
-    "/terms",
-)
-
 _TOPIC_TEXTS: dict[str, str] = {
     "overview": OVERVIEW_GUIDE,
     "catalog": CATALOG_GUIDE,
@@ -136,12 +119,10 @@ def get_service_guide_payload(
             "chip:<라벨> (열린 필터 칩 또는 피드 탭 클릭, 예: chip:인디록, chip:서울, chip:인기)",
             "option:<라벨> (열린 드롭다운 옵션 클릭, 예: option:L, option:LP)",
         ],
-        "navigate_paths": list(ALLOWED_NAVIGATE_PATHS),
     }
 
 
 __all__ = [
-    "ALLOWED_NAVIGATE_PATHS",
     "GuideTopic",
     "UI_TARGETS",
     "get_service_guide_payload",

@@ -26,6 +26,7 @@ from .history import (
     is_history_truncated,
     raw_history_to_contents,
     save_action_followup,
+    save_pending_action_followup,
     save_pending_action_turn,
     save_turn_history,
     to_function_response,
@@ -216,8 +217,10 @@ def _extract_gemini_error_info(exc: Exception) -> dict[str, Any]:
 def _format_action_result_prompt(
     action_result: dict[str, Any],
     client_context: dict[str, Any] | None,
+    *,
+    allow_retry: bool = False,
 ) -> str:
-    """프론트엔드 UI 자동 조작 결과를 AI 마무리 응답용 시스템 보고 문구로 변환"""
+    """프론트엔드 UI 자동 조작 결과를 AI 마무리 응답(또는 실패 시 1회 재시도)용 시스템 보고 문구로 변환"""
     status_map = {
         "completed": "성공적으로 완료",
         "aborted": "사용자가 정지 버튼을 눌러 중단",
@@ -232,13 +235,24 @@ def _format_action_result_prompt(
     error_line = f"\n- 오류: {error_val}" if error_val else ""
     current_path = str((client_context or {}).get("current_path") or "/")
 
+    if allow_retry:
+        closing = (
+            "일부 단계가 실패했다. 오류 원인을 확인해 누락된 선행 단계(예: 탭 이동, 버튼 열기)를 "
+            "보완할 수 있다면 `control_ui`로 딱 1회만 수정 재시도하라. "
+            "재시도가 불가능하거나 불필요하면 사용자에게 원인을 친절하고 간결하게 안내하라."
+        )
+    else:
+        closing = (
+            "위 실제 실행 결과를 바탕으로 사용자에게 간결하고 친절하게 마무리 안내를 해라. "
+            "이미 완료되었거나 사용자가 중단한 작업을 다시 control_ui로 반복 실행하지 마라."
+        )
+
     return (
         f"[시스템 보고: 프론트엔드 화면 조작 실행 결과]\n"
         f"- 상태: {status_label} ({completed}/{total}단계)\n"
         f"- 실행 내역: {details_text}{error_line}\n"
         f"- 현재 페이지: {current_path}\n\n"
-        f"위 실제 실행 결과를 바탕으로 사용자에게 간결하고 친절하게 마무리 안내를 해라. "
-        f"이미 완료되었거나 사용자가 중단한 작업을 다시 control_ui로 반복 실행하지 마라."
+        f"{closing}"
     )
 
 
@@ -252,6 +266,12 @@ async def stream_conversation_events(
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """실시간 대화 이벤트 스트리밍 제너레이터 (텍스트, 멀티모달, UI 조작 결과 후속 응답 지원)"""
     is_action_followup = isinstance(action_result, dict) and bool(action_result.get("status"))
+    can_retry_ui = (
+        is_action_followup
+        and action_result is not None
+        and action_result.get("status") == "failed"
+        and int(action_result.get("attempt") or 1) < 2
+    )
     message_text = str(message or "").strip()
     valid_attachments = [
         att
@@ -291,7 +311,9 @@ async def stream_conversation_events(
             file_parts.append(fp)
 
     if is_action_followup and action_result is not None:
-        timed_text = _format_action_result_prompt(action_result, client_context)
+        timed_text = _format_action_result_prompt(
+            action_result, client_context, allow_retry=can_retry_ui
+        )
     else:
         timed_text = (
             f"[{format_model_time()}] {message_text}"
@@ -314,8 +336,8 @@ async def stream_conversation_events(
             system_instruction = f"{system_instruction}\n{TRUNCATED_HISTORY_NOTICE}"
         config = build_generate_config(
             system_instruction,
-            thinking_level="LOW" if is_action_followup else None,
-            enable_tools=not is_action_followup,
+            thinking_level="LOW" if (is_action_followup and not can_retry_ui) else None,
+            enable_tools=(not is_action_followup) or can_retry_ui,
         )
         disconnected = False
         finished = False
@@ -524,14 +546,17 @@ async def stream_conversation_events(
                 )
 
             # 프론트엔드 UI 자동 조작(await_result)이 예약되었으면 즉시 클라이언트로 넘겨 실행 결과를 대기
-            if not is_action_followup and any(
+            if (not is_action_followup or can_retry_ui) and any(
                 bool(act.get("await_result")) for act in pending_actions
             ):
                 for action_payload in pending_actions:
                     yield ("action", action_payload)
-                await save_pending_action_turn(
-                    user_uuid, message_text, valid_attachments, recorded_tools
-                )
+                if is_action_followup and action_result is not None:
+                    await save_pending_action_followup(user_uuid, action_result, recorded_tools)
+                else:
+                    await save_pending_action_turn(
+                        user_uuid, message_text, valid_attachments, recorded_tools
+                    )
                 yield ("done", {"status": "awaiting_client_action"})
                 return
 
@@ -566,15 +591,6 @@ async def stream_conversation_events(
                     full_bot_response,
                     actions=pending_actions or None,
                 )
-            elif pending_actions:
-                await save_turn_history(
-                    user_uuid,
-                    message_text,
-                    valid_attachments,
-                    recorded_tools,
-                    full_bot_response,
-                    actions=pending_actions,
-                )
             else:
                 await save_turn_history(
                     user_uuid,
@@ -582,6 +598,7 @@ async def stream_conversation_events(
                     valid_attachments,
                     recorded_tools,
                     full_bot_response,
+                    actions=pending_actions or None,
                 )
         elif not disconnected:
             fallback_empty = "답변을 정상적으로 생성하지 못했어요. 다시 한 번 말씀해 주시겠어요?"

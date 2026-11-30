@@ -12,7 +12,7 @@ _current_user_uuid: ContextVar[str] = ContextVar("current_user_uuid", default=""
 _current_user_nickname: ContextVar[str] = ContextVar("current_user_nickname", default="")
 _current_cookie_header: ContextVar[str] = ContextVar("current_cookie_header", default="")
 _current_xsrf_token: ContextVar[str] = ContextVar("current_xsrf_token", default="")
-_current_client_context: ContextVar[dict[str, Any]] = ContextVar("current_client_context", default={})
+_current_client_context: ContextVar[dict[str, Any] | None] = ContextVar("current_client_context", default=None)
 
 
 def set_current_user_uuid(user_uuid: str) -> None:
@@ -46,6 +46,23 @@ def set_current_user_auth(cookie_header: str, xsrf_token: str = "") -> None:
 
 def get_current_user_auth() -> tuple[str, str]:
     return _current_cookie_header.get(), _current_xsrf_token.get()
+
+
+def build_backend_auth_headers(
+    *,
+    include_csrf: bool = False,
+    auth: tuple[str, str] | None = None,
+) -> dict[str, str]:
+    """백엔드 Gateway 호출용 공통 인증 헤더(Host · Cookie · 선택적 X-XSRF-TOKEN) 생성"""
+    cookie_header, xsrf_token = auth if auth is not None else get_current_user_auth()
+    headers: dict[str, str] = {}
+    if setting.BACKEND_HOST.strip():
+        headers["Host"] = setting.BACKEND_HOST.strip()
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    if include_csrf and xsrf_token:
+        headers["X-XSRF-TOKEN"] = xsrf_token
+    return headers
 
 
 async def get_user_uuid(request: Request) -> str:

@@ -142,6 +142,8 @@ def _extract_v2_filters(
     saleStatus: list[str] | None = Query(default=None),
     type: list[str] | None = Query(default=None),
     region: list[str] | None = Query(default=None),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
 ) -> dict:
     if minPrice is not None and maxPrice is not None and maxPrice < 150_000 and minPrice > maxPrice:
         raise HTTPException(
@@ -160,6 +162,8 @@ def _extract_v2_filters(
         "saleStatus": _parse_csv_list(saleStatus),
         "type": _parse_csv_list(type),
         "region": _parse_csv_list(region),
+        "from": from_date.strip() if from_date and from_date.strip() else None,
+        "to": to_date.strip() if to_date and to_date.strip() else None,
     }
 
 

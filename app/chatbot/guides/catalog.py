@@ -81,7 +81,7 @@ CATALOG_TARGETS: dict[str, dict[str, Any]] = {
         "actions": ("click", "highlight"),
         "safety": "safe",
         "topic": "catalog",
-        "desc": "앨범 상세 페이지에서 내 보관함에 보유 음반 등록/해제 토글",
+        "desc": "앨범 상세 페이지에서 마이페이지 '보유 음반'에 실물 음반 등록/해제 토글",
     },
     "detail-primary-option": {
         "label": "음반 형태 드롭다운",
@@ -154,6 +154,6 @@ CATALOG_GUIDE: str = (
     "공연 상세(/concert/{id}): 일정·공연장·출연 라인업·유의사항·약관 확인, 다회차 공연 시 회차 선택, 예매 오픈 전 상태 새로고침, '예매하기' 버튼으로 공연 좌석 예매 진입, 이미 예매한 회차는 '예매 내역 보기' 및 입장 QR 바로 열기 지원 / "
     "앨범 상세(/album/{id})·굿즈 상세(/goods/{id}): 보유 음반 등록(album-collection), 형태/옵션 선택(detail-primary-option, detail-option-select → option:<옵션명>), 수량 조절(detail-qty-plus / detail-qty-minus), 장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행 가능. "
     "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 가수 이름만 쓰지 말고 구체적인 상품명을 사용하세요. "
-    "semantic_search_catalog 또는 filter_catalog로 정확한 item_id를 찾았다면 navigate('/goods/{item_id}', '/concert/{item_id}' 등)로 상세 페이지에 바로 이동할 수 있습니다. "
+    "특정 상품·공연·아티스트 상세 페이지로 이동할 때는 해당 카테고리 탭(nav-goods, nav-concert 등) 클릭 → 검색(search-input) 또는 필터 적용 → 목록 카드(card:<구체적 이름>) 클릭 순서로 가상 마우스를 사용해 이동하세요. "
     "[공연 예매 주의] 공연 예매 기능은 정식 제공 중이지만, 공연 예매 페이지에서는 빠른 속도·편법 방지·보안을 위해 챗봇이 비활성화되므로 AI는 공연 상세 페이지 이동 및 절차 안내까지만 가능하고 실제 예매 화면 조작은 할 수 없습니다."
 )

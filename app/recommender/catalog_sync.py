@@ -266,14 +266,14 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
         final_rec[i] = (
             reused_rec[i]
             if i in reused_rec
-            else project_text_to_rec(vec, idx._projector)
+            else project_text_to_rec(vec, idx.projector)
         )
     for pos, orig_i in enumerate(to_embed_indices):
         t_vec = new_text_vecs[pos]
         final_text[orig_i] = t_vec
-        final_rec[orig_i] = project_text_to_rec(t_vec, idx._projector)
+        final_rec[orig_i] = project_text_to_rec(t_vec, idx.projector)
 
-    idx.build(records, final_text, final_rec, projector=idx._projector)
+    idx.build(records, final_text, final_rec, projector=idx.projector)
     if save_artifact:
         idx.save(setting.REC_ARTIFACT_DIR)
         new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())

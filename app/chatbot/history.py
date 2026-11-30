@@ -167,6 +167,26 @@ async def save_pending_action_turn(
     await append_chat_items(user_uuid, [user_record, *recorded_tools])
 
 
+def _make_client_ui_result_record(action_result: dict[str, Any], ts: float) -> dict[str, Any]:
+    return {
+        "role": "tool",
+        "tool": "client_ui_result",
+        "args": {},
+        "content": compact_tool_result_for_history(action_result),
+        "ts": ts,
+    }
+
+
+async def save_pending_action_followup(
+    user_uuid: str,
+    action_result: dict[str, Any],
+    recorded_tools: list[dict],
+) -> None:
+    """후속 턴에서 재시도·추가 UI 조작을 보낼 때 결과 + 도구 기록만 저장"""
+    result_record = _make_client_ui_result_record(action_result, time.time())
+    await append_chat_items(user_uuid, [result_record, *recorded_tools])
+
+
 async def save_action_followup(
     user_uuid: str,
     action_result: dict[str, Any],
@@ -176,13 +196,7 @@ async def save_action_followup(
 ) -> None:
     """프론트엔드 자동 실행 결과 보고 이후 AI 마무리 답변만 저장 (유저 말풍선 미생성)"""
     now_ts = time.time()
-    result_record: dict[str, Any] = {
-        "role": "tool",
-        "tool": "client_ui_result",
-        "args": {},
-        "content": compact_tool_result_for_history(action_result),
-        "ts": now_ts,
-    }
+    result_record = _make_client_ui_result_record(action_result, now_ts)
     bot_record: dict[str, Any] = {"role": "bot", "content": bot_text, "ts": now_ts}
     if actions:
         bot_record["actions"] = actions

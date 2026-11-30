@@ -4,6 +4,7 @@ import base64
 import io
 import json
 from pathlib import Path
+from typing import Any
 import zlib
 
 import numpy as np
@@ -118,11 +119,11 @@ class ItemIndex:
         self._rec_matrix = rec_mat
         self._ready = len(keys) > 0
 
-    def save(self, artifact_dir: str) -> None:
-        """학습/동기화된 이중 인덱스를 .npz + metadata.json으로 저장"""
-        base = Path(artifact_dir)
-        base.mkdir(parents=True, exist_ok=True)
+    @property
+    def projector(self) -> dict[str, np.ndarray] | None:
+        return self._projector
 
+    def _build_npz_arrays(self) -> dict[str, np.ndarray]:
         arrays: dict[str, np.ndarray] = {
             "text_matrix": self._text_matrix,
             "rec_matrix": self._rec_matrix,
@@ -130,8 +131,27 @@ class ItemIndex:
         if self._projector:
             for k, v in self._projector.items():
                 arrays[f"proj_{k}"] = np.asarray(v, dtype=np.float32)
+        return arrays
 
-        np.savez_compressed(base / "vectors.npz", **arrays)
+    @staticmethod
+    def _extract_npz_arrays(
+        npz: Any,
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray] | None]:
+        text_mat = npz["text_matrix"]
+        rec_mat = npz["rec_matrix"]
+        projector = {
+            k.removeprefix("proj_"): npz[k]
+            for k in npz.files
+            if k.startswith("proj_")
+        } or None
+        return text_mat, rec_mat, projector
+
+    def save(self, artifact_dir: str) -> None:
+        """학습/동기화된 이중 인덱스를 .npz + metadata.json으로 저장"""
+        base = Path(artifact_dir)
+        base.mkdir(parents=True, exist_ok=True)
+
+        np.savez_compressed(base / "vectors.npz", **self._build_npz_arrays())
         meta_payload = {
             "keys": self._keys,
             "items": [self._metadata[k].model_dump() for k in self._keys],
@@ -153,13 +173,7 @@ class ItemIndex:
             meta_payload = json.loads(meta_path.read_text(encoding="utf-8"))
             records = [ItemRecord(**item) for item in meta_payload.get("items", [])]
             npz = np.load(vec_path)
-            text_mat = npz["text_matrix"]
-            rec_mat = npz["rec_matrix"]
-            projector = {
-                k.removeprefix("proj_"): npz[k]
-                for k in npz.files
-                if k.startswith("proj_")
-            } or None
+            text_mat, rec_mat, projector = self._extract_npz_arrays(npz)
             self.build(records, text_mat, rec_mat, projector=projector)
             logger.info(f"Recommender 인덱스 로드 완료: {self.item_count}건 ({artifact_dir})")
             return True
@@ -170,14 +184,7 @@ class ItemIndex:
     def to_snapshot_b64(self) -> str:
         """K8s 멀티 Pod 공유용 Redis 스냅샷 직렬화 (zlib 압축 + base64)"""
         buf = io.BytesIO()
-        arrays: dict[str, np.ndarray] = {
-            "text_matrix": self._text_matrix,
-            "rec_matrix": self._rec_matrix,
-        }
-        if self._projector:
-            for k, v in self._projector.items():
-                arrays[f"proj_{k}"] = np.asarray(v, dtype=np.float32)
-        np.savez_compressed(buf, **arrays)
+        np.savez_compressed(buf, **self._build_npz_arrays())
 
         envelope = {
             "items": [self._metadata[k].model_dump() for k in self._keys],
@@ -194,13 +201,7 @@ class ItemIndex:
             records = [ItemRecord(**item) for item in envelope.get("items", [])]
             npz_bytes = base64.b64decode(envelope["npz_b64"].encode("ascii"))
             npz = np.load(io.BytesIO(npz_bytes))
-            text_mat = npz["text_matrix"]
-            rec_mat = npz["rec_matrix"]
-            projector = {
-                k.removeprefix("proj_"): npz[k]
-                for k in npz.files
-                if k.startswith("proj_")
-            } or None
+            text_mat, rec_mat, projector = self._extract_npz_arrays(npz)
             self.build(records, text_mat, rec_mat, projector=projector)
             if version > 0:
                 self._version = int(version)

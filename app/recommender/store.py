@@ -27,6 +27,7 @@ __all__ = [
     "release_candidate_lock",
     "get_cached_popular",
     "cache_popular",
+    "clear_popular_cache",
     "record_trend_event",
     "get_fandom_trends",
     "get_global_trends",
@@ -209,6 +210,15 @@ async def cache_popular(category: RecommendCategory, items: list[dict[str, Any]]
         )
     except Exception:
         pass
+
+
+async def clear_popular_cache() -> None:
+    """전 카테고리 인기 목록 Redis 캐시 초기화"""
+    for cat in ALL_CATEGORIES:
+        try:
+            await get_client().delete(make_popular_cache_key(cat))
+        except Exception:
+            pass
 
 
 async def record_trend_event(

@@ -76,12 +76,12 @@ NAVIGATION_TARGETS: dict[str, dict[str, Any]] = {
         "desc": "PC 우측 상단 프로필 드롭다운 (마이페이지·장바구니·알림함·로그아웃)",
     },
     "bgm-toggle": {
-        "label": "BGM 플레이어",
-        "devices": ("pc",),
+        "label": "BGM 플레이어(배경 음악)",
+        "devices": ("pc", "mobile"),
         "actions": ("click", "highlight"),
         "safety": "safe",
         "topic": "bgm_chat",
-        "desc": "PC 상단 헤더의 배경음악 재생/일시정지 버튼",
+        "desc": "배경음악 재생/일시정지 토글 (PC: 상단 헤더, 모바일: 마이페이지 장바구니 위 '배경 음악' 스위치)",
     },
 }
 
@@ -98,7 +98,7 @@ DEVICE_NAVIGATION_GUIDE: dict[str, str] = {
         "상단 헤더 좌측에 챗봇(좌측 패널 슬라이드), 중앙에 로고(맨 위로 스크롤), 우측에 알림함 종 아이콘(nav-alert, 우측 패널 슬라이드)이 있습니다. "
         "화면 하단 플로팅 알약형 네비게이션 바에 5개 탭(아티스트 nav-artist, 공연 nav-concert, 음반·LP nav-album, 굿즈 nav-goods, 마이페이지 nav-mypage)이 있으며, 화면을 좌우로 스와이프하거나 하단 바를 드래그해 카테고리를 전환할 수 있습니다. "
         "카테고리 내 검색·필터는 우측 하단 플로팅 옵션 바와 전체 화면 필터 오버레이로 조작합니다. "
-        "장바구니(/cart)나 마이페이지 하위 메뉴(/mypage/ticket 등)로 바로 이동할 때는 navigate 액션을 사용할 수 있습니다."
+        "장바구니나 마이페이지 하위 메뉴로 이동할 때는 하단 마이페이지 탭(nav-mypage)을 클릭한 뒤 장바구니(nav-cart) 또는 각 하위 메뉴(mypage-menu-*)를 클릭하세요."
     ),
 }
 

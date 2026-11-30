@@ -96,6 +96,8 @@ class UserTasteState(BaseModel):
     purchased_items: list[str] = Field(default_factory=list)
     disliked_items: list[str] = Field(default_factory=list)
     seen_fresh_items: list[str] = Field(default_factory=list)
+    synced_metric_ids: list[str] = Field(default_factory=list)
+    metrics_synced_at: float = 0.0
     updated_at: float = 0.0
 
 

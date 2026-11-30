@@ -155,10 +155,9 @@ def test_control_ui_validates_steps_and_targets():
             skill.UiActionStep(type="click", target="card:한로로", caption="상품 카드 클릭"),
             skill.UiActionStep(type="click", target="detail-add-cart", caption="장바구니 담기"),
             skill.UiActionStep(type="click", target="checkout-pay-btn", caption="결제 버튼"),
-            skill.UiActionStep(type="navigate", target="/mypage/ticket", caption="티켓 이동"),
+            skill.UiActionStep(type="click", target="mypage-menu-ticket", caption="티켓 탭 클릭"),
             skill.UiActionStep(type="click", target="mypage-nickname-input", caption="차단 대상"),
             skill.UiActionStep(type="click", target="unknown-button"),
-            skill.UiActionStep(type="navigate", target="https://evil.example.com"),
         ]
     )
     assert res["action"] == "ui_sequence"
@@ -169,8 +168,8 @@ def test_control_ui_validates_steps_and_targets():
     # 민감 동작(checkout-pay-btn)은 click 요청이어도 자동으로 highlight로 강등되어야 함
     assert res["steps"][4]["target"] == "checkout-pay-btn"
     assert res["steps"][4]["type"] == "highlight"
-    # 마이페이지 직접 이동은 허용하되 내부 수정 타겟(mypage-nickname-input)은 차단
-    assert res["steps"][5]["target"] == "/mypage/ticket"
+    # 마이페이지 하위 탭 클릭은 허용하되 내부 수정 타겟(mypage-nickname-input)은 차단
+    assert res["steps"][5]["target"] == "mypage-menu-ticket"
 
     invalid = skill.control_ui([skill.UiActionStep(type="click", target="not-a-target")])
     assert "error" in invalid

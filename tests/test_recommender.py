@@ -75,7 +75,7 @@ def _build_demo_index() -> index.ItemIndex:
             artist_names=["전환밴드"],
             genres=["INDIE_ROCK"],
             text_doc="피지컬 음반: 전환밴드 락 앨범",
-            payload={"id": 10, "name": "전환밴드 1집(락)", "artistId": 3},
+            payload={"id": 10, "albumId": 1000, "name": "전환밴드 1집(락)", "artistId": 3},
         ),
         ItemRecord(
             item_key="PHYSICAL_ALBUM:11",
@@ -85,7 +85,7 @@ def _build_demo_index() -> index.ItemIndex:
             artist_names=["전환밴드"],
             genres=["JAZZ"],
             text_doc="피지컬 음반: 전환밴드 재즈 앨범",
-            payload={"id": 11, "name": "전환밴드 2집(재즈)", "artistId": 3},
+            payload={"id": 11, "albumId": 1001, "name": "전환밴드 2집(재즈)", "artistId": 3},
         ),
         ItemRecord(
             item_key="GOODS:101",
@@ -106,7 +106,7 @@ def _build_demo_index() -> index.ItemIndex:
             genres=["INDIE_ROCK"],
             region="SEOUL",
             text_doc="공연: 한로로 서울 단독공연",
-            payload={"id": 201, "title": "한로로 단독공연"},
+            payload={"id": 201, "title": "한로로 단독공연", "startsAt": "2026-12-10T19:00:00+09:00"},
         ),
         ItemRecord(
             item_key="CONCERT:202",
@@ -117,7 +117,7 @@ def _build_demo_index() -> index.ItemIndex:
             genres=["JAZZ"],
             region="BUSAN",
             text_doc="공연: 재즈밴드 부산 공연",
-            payload={"id": 202, "title": "재즈밴드 부산 공연"},
+            payload={"id": 202, "title": "재즈밴드 부산 공연", "startsAt": "2026-12-25T19:00:00+09:00"},
         ),
     ]
 
@@ -179,7 +179,7 @@ async def test_cross_category_transfer_from_goods_to_concerts():
     for _ in range(2):
         await service.apply_feedback(
             "u-hanroro",
-            FeedbackRequest(target_type="GOODS", target_id=101, metric_type="DWELL", metric_value=45),
+            FeedbackRequest(target_type="GOODS", target_id=101, metric_type="DWELL", metric_value=45000),
         )
 
     page = await service.get_recommendations(category="concerts", user_uuid="u-hanroro", size=5)
@@ -211,7 +211,7 @@ async def test_sticky_revisit_vs_impression_fatigue():
     )
     await service.apply_feedback(
         "u-sticky",
-        FeedbackRequest(target_type="CONCERT", target_id=201, metric_type="DWELL", metric_value=60),
+        FeedbackRequest(target_type="CONCERT", target_id=201, metric_type="DWELL", metric_value=60000),
     )
 
     p1 = await service.get_recommendations(category="concerts", user_uuid="u-sticky", size=5)
@@ -376,7 +376,7 @@ async def test_rebuild_user_taste_from_backend_metrics(monkeypatch):
 
     async def fake_metrics(user_id: str, *, limit: int = 100):
         return [
-            {"targetType": "GOODS", "targetId": 101, "metricType": "DWELL", "metricValue": 45},
+            {"targetType": "GOODS", "targetId": 101, "metricType": "DWELL", "metricValue": 45000},
             {"targetType": "ARTIST", "targetId": 1, "metricType": "FOLLOW", "metricValue": 1},
         ]
 
@@ -385,6 +385,97 @@ async def test_rebuild_user_taste_from_backend_metrics(monkeypatch):
 
     page = await service.get_recommendations(category="concerts", user_uuid="u-from-metrics", size=5)
     assert page.items[0].item_id == 201  # 한로로 행동 기록 기반으로 한로로 공연 1위 추천
+
+
+async def test_dwell_ms_auto_bounce_and_periodic_metrics_refresh(monkeypatch):
+    """DWELL < 3000ms는 자동 BOUNCE(-2.0)로 처리되며, 갱신 주기 만료 시 백엔드 메트릭을 다시 동기화"""
+    call_count = 0
+    current_metrics = [
+        {"targetType": "ARTIST", "targetId": 1, "metricType": "DWELL", "metricValue": 1500},
+    ]
+
+    async def no_embedding(user_id: str):
+        return None
+
+    async def fake_metrics(user_id: str, *, limit: int = 100):
+        nonlocal call_count
+        call_count += 1
+        return list(current_metrics)
+
+    monkeypatch.setattr(ingest_client, "is_ingest_configured", lambda: True)
+    monkeypatch.setattr(ingest_client, "fetch_member_embedding", no_embedding)
+    monkeypatch.setattr(ingest_client, "fetch_member_metrics", fake_metrics)
+    monkeypatch.setattr(service, "METRICS_REFRESH_INTERVAL_SECONDS", 60.0)
+
+    # 1차 조회: 한로로 1.5초 빠른 이탈(DWELL 1500ms -> BOUNCE -2.0)
+    await service.get_recommendations(category="concerts", user_uuid="u-periodic", size=5)
+    state1 = await store.get_user_taste("u-periodic")
+    assert state1 is not None
+    assert state1.artist_affinity.get("1", 0.0) < 0  # 음수 페널티 반영
+    assert call_count == 1
+
+    # 갱신 주기 만료 시뮬레이션 + 백엔드에 재즈밴드 팔로우 추가
+    state1.metrics_synced_at = 0.0
+    await store.save_user_taste("u-periodic", state1, mark_dirty=False)
+    current_metrics.append(
+        {"targetType": "ARTIST", "targetId": 2, "metricType": "FOLLOW", "metricValue": 1}
+    )
+
+    page2 = await service.get_recommendations(category="concerts", user_uuid="u-periodic", size=5)
+    assert call_count == 2
+    assert page2.items[0].item_id == 202  # 재즈밴드 공연이 1위로 갱신
+
+
+def test_concert_date_range_filter_and_physical_album_id_fallback():
+    with TestClient(app) as client:
+        # 날짜 범위 필터: 2026-12-01 ~ 2026-12-15 -> 한로로 공연(201)만 포함
+        res = client.get("/api/recommender/popular/concerts?from=2026-12-01&to=2026-12-15")
+        assert res.status_code == 200
+        assert [it["item_id"] for it in res.json()["items"]] == [201]
+
+        # PHYSICAL_ALBUM 유사 조회 시 albumId(1000)로 요청해도 폴백 매칭
+        sim = client.get("/api/recommender/similar/PHYSICAL_ALBUM/1000?size=5")
+        assert sim.status_code == 200
+        assert [it["item_id"] for it in sim.json()["items"]] == [11]
+
+
+async def test_backend_metrics_pull_updates_global_and_negative_fandom_trends_without_duplicates(monkeypatch):
+    """백엔드 메트릭 pull만으로 글로벌 트렌드 + 음수 팬덤 Lift가 반영되며, 동일 metricId는 중복 집계되지 않음"""
+    metrics_payload = [
+        {"metricId": "m-1", "targetType": "ARTIST", "targetId": 2, "metricType": "FOLLOW", "metricValue": 1},
+        {"metricId": "m-2", "targetType": "ARTIST", "targetId": 1, "metricType": "DWELL", "metricValue": 1200},
+    ]
+
+    async def no_embedding(user_id: str):
+        return None
+
+    async def fake_metrics(user_id: str, *, limit: int = 100):
+        return list(metrics_payload)
+
+    monkeypatch.setattr(ingest_client, "is_ingest_configured", lambda: True)
+    monkeypatch.setattr(ingest_client, "fetch_member_embedding", no_embedding)
+    monkeypatch.setattr(ingest_client, "fetch_member_metrics", fake_metrics)
+    monkeypatch.setattr(service, "METRICS_REFRESH_INTERVAL_SECONDS", 60.0)
+
+    # 1차 pull: ARTIST:2 팔로우(+4.5), ARTIST:1 빠른 이탈(DWELL 1200ms -> BOUNCE -2.0)
+    await service.get_recommendations(category="artists", user_uuid="u-trend", size=5)
+
+    glob_after_1 = await store.get_global_trends("artists")
+    fan2_after_1 = await store.get_fandom_trends(2)
+    assert glob_after_1.get("ARTIST:2", 0.0) > 0
+    assert fan2_after_1.get("ARTIST:1", 0.0) < 0  # 재즈밴드(2) 팬덤의 한로로(1) 음수 회피 기록
+
+    # 갱신 주기 만료 후 동일 metricId 재수신 -> 중복 누적되지 않아야 함
+    state = await store.get_user_taste("u-trend")
+    assert state is not None
+    state.metrics_synced_at = 0.0
+    await store.save_user_taste("u-trend", state, mark_dirty=False)
+
+    await service.get_recommendations(category="artists", user_uuid="u-trend", size=5)
+    glob_after_2 = await store.get_global_trends("artists")
+    fan2_after_2 = await store.get_fandom_trends(2)
+    assert glob_after_2.get("ARTIST:2") == glob_after_1.get("ARTIST:2")
+    assert fan2_after_2.get("ARTIST:1") == fan2_after_1.get("ARTIST:1")
 
 
 

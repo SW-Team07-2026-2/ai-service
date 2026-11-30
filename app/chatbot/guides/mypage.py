@@ -1,18 +1,60 @@
-"""마이페이지(계정·보관함·주문·예매 티켓·배송지) 안내 가이드 (민감 영역: AI 직접 조작 비허용)."""
+"""마이페이지(계정 관리·보유 음반·주문 · 배송 내역·공연 예매 내역·배송지 관리) 안내 가이드."""
 
 from typing import Any
 
-# 마이페이지 내부는 개인정보·주문·배송지 등 민감 영역이므로 AI 자동 클릭/입력 타겟을 등록하지 않는다.
-MYPAGE_TARGETS: dict[str, dict[str, Any]] = {}
+# 마이페이지 내부의 수정·삭제·취소·로그아웃 버튼은 등록하지 않고,
+# 읽기 전용 하위 메뉴 이동 탭 5개만 가상 마우스 클릭 타겟으로 등록한다.
+MYPAGE_TARGETS: dict[str, dict[str, Any]] = {
+    "mypage-menu-account": {
+        "label": "계정 관리 탭",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "mypage",
+        "desc": "마이페이지 내 '계정 관리' 화면으로 이동 (내부 수정·탈퇴 조작 불가)",
+    },
+    "mypage-menu-collection": {
+        "label": "보유 음반 탭",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "mypage",
+        "desc": "마이페이지 내 '보유 음반'(소장 중인 실물 LP·CD·카세트 목록) 화면으로 이동",
+    },
+    "mypage-menu-order": {
+        "label": "주문 · 배송 내역 탭",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "mypage",
+        "desc": "마이페이지 내 '주문 · 배송 내역' 화면으로 이동 (주문 취소 클릭 불가)",
+    },
+    "mypage-menu-ticket": {
+        "label": "공연 예매 내역 탭",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "mypage",
+        "desc": "마이페이지 내 '공연 예매 내역' 화면으로 이동",
+    },
+    "mypage-menu-address": {
+        "label": "배송지 관리 탭",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "mypage",
+        "desc": "마이페이지 내 '배송지 관리' 화면으로 이동 (추가·수정·삭제 불가)",
+    },
+}
 
 MYPAGE_GUIDE: str = (
     "마이페이지(/mypage)에는 5개 하위 메뉴가 있습니다: "
-    "계정 관리(/mypage/account: 닉네임 변경·이용약관(/terms) 열람·마케팅 수신 동의·회원 탈퇴), "
-    "보관함(/mypage/collection: 보유 음반·찜 목록), "
-    "주문 내역(/mypage/order: 음반·굿즈 주문 상세 조회 및 취소), "
-    "예매 티켓(/mypage/ticket: 공연 예매 내역 상태별 조회·좌석/결제 상세·입장 QR 코드 확인·예매 취소), "
-    "배송지 관리(/mypage/address: 우편번호 검색을 통한 배송지 추가·수정·삭제·순서 변경·기본 배송지 설정). "
-    "[보안 원칙] 사용자가 요청하면 해당 마이페이지 화면으로 직접 이동(nav-mypage 또는 navigate '/mypage/*')까지는 도와줄 수 있지만, "
+    "계정 관리(mypage-menu-account: 닉네임 변경·이용약관 열람·마케팅 수신 동의·회원 탈퇴), "
+    "보유 음반(mypage-menu-collection: 보유 중인 실물 앨범 LP·CD·카세트 모아보기), "
+    "주문 · 배송 내역(mypage-menu-order: 앨범·굿즈 주문 및 배송 현황 조회·주문 취소), "
+    "공연 예매 내역(mypage-menu-ticket: 공연 예매 내역 상태별 조회·좌석/결제 상세·입장 QR 코드 확인·예매 취소), "
+    "배송지 관리(mypage-menu-address: 우편번호 검색을 통한 배송지 추가·수정·삭제·순서 변경·기본 배송지 설정). "
+    "[보안 원칙] 사용자가 요청하면 마이페이지(nav-mypage) 클릭 후 해당 하위 메뉴 탭(mypage-menu-*)을 클릭해 화면 이동까지는 도와줄 수 있지만, "
     "페이지 내부의 정보 수정·삭제·취소·로그아웃 같은 조작은 절대 AI가 직접 하지 말고 사용자가 직접 진행하도록 안내하세요."
 )
 

@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from app.config import constant, logger, setting, to_kst
-from app.server.auth import get_current_user_auth, get_current_user_uuid
+from app.server.auth import build_backend_auth_headers, get_current_user_auth, get_current_user_uuid
 from app.server.http import get_backend_client
 from app.server.redis import get_client
 
@@ -30,17 +30,7 @@ def _build_backend_headers(
     include_csrf: bool = False,
     auth: tuple[str, str] | None = None,
 ) -> dict[str, str]:
-    cookie_header, xsrf_token = auth if auth is not None else get_current_user_auth()
-    headers: dict[str, str] = {}
-
-    if setting.BACKEND_HOST.strip():
-        headers["Host"] = setting.BACKEND_HOST.strip()
-    if cookie_header:
-        headers["Cookie"] = cookie_header
-    if include_csrf and xsrf_token:
-        headers["X-XSRF-TOKEN"] = xsrf_token
-
-    return headers
+    return build_backend_auth_headers(include_csrf=include_csrf, auth=auth)
 
 
 def _parse_spoken_at(spoken_at: str | None, fallback: float) -> float:

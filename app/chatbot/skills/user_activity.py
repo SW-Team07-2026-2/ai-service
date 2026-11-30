@@ -41,8 +41,8 @@ DetailCategory = Literal["artist", "concert", "album", "goods"]
 _ACTIVITY_ENDPOINTS: dict[str, tuple[str, str]] = {
     "follows": ("/api/members/follows", "팔로우 중인 아티스트"),
     "cart": ("/api/cart", "장바구니"),
-    "collections": ("/api/members/collections", "보유 음반/보관함"),
-    "orders": ("/api/catalog/orders", "주문 내역"),
+    "collections": ("/api/members/collections", "보유 음반"),
+    "orders": ("/api/catalog/orders", "주문 · 배송 내역"),
     "bookings": ("/api/concerts/bookings", "공연 예매 내역"),
     "notifications": ("/api/members/notifications", "알림 목록"),
     "following_concerts": ("/api/concerts/following", "팔로우 아티스트 공연"),
@@ -81,13 +81,9 @@ _SKIP_IMAGE_KEYS = frozenset({
 
 
 def _build_backend_get_headers() -> dict[str, str]:
-    cookie_header, _ = get_current_user_auth()
-    headers: dict[str, str] = {}
-    if setting.BACKEND_HOST.strip():
-        headers["Host"] = setting.BACKEND_HOST.strip()
-    if cookie_header:
-        headers["Cookie"] = cookie_header
-    return headers
+    from app.server.auth import build_backend_auth_headers
+
+    return build_backend_auth_headers(include_csrf=False)
 
 
 def _compact_payload(value: Any, depth: int = 0, key_name: str = "") -> Any:
@@ -163,7 +159,7 @@ async def _fetch_backend_get(path: str, label: str) -> tuple[Any | None, dict[st
 
 @skill("내 활동 정보를 확인하고 있어요")
 async def get_my_activity(target: ActivityTarget) -> dict:
-    """현재 로그인한 사용자의 실시간 개인 활동 데이터(팔로우·장바구니·보관함·주문·예매·알림·팔로잉 공연)를 백엔드에서 조회한다.
+    """현재 로그인한 사용자의 실시간 개인 활동 데이터(팔로우·장바구니·보유 음반·주문/배송 내역·공연 예매 내역·알림·팔로잉 공연)를 백엔드에서 조회한다.
 
     사용자가 '내 장바구니에 뭐 있어?', '내가 팔로우한 밴드 누구야?', '내 주문/예매 내역 알려줘',
     '내가 팔로우한 밴드 공연 있어?' 등을 물을 때 호출하라.
@@ -348,25 +344,18 @@ async def filter_catalog(
         if resolved_statuses:
             params["saleStatus"] = ",".join(resolved_statuses)
 
-    elif category == "album":
-        endpoint = "/api/catalog/search/physical-albums"
-        norm_forms = normalize_codes(forms, ALBUM_FORM_LOOKUP)
-        if norm_forms:
-            params["format"] = ",".join(norm_forms)
-        pr = normalize_price_range(min_price=min_price, max_price=max_price)
-        if pr:
-            if pr[0] > DEFAULT_PRICE_MIN:
-                params["minPrice"] = str(pr[0])
-            if pr[1] < DEFAULT_PRICE_MAX:
-                params["maxPrice"] = str(pr[1])
-        if exclude_sold_out:
-            params["excludeSoldOut"] = "true"
+    elif category in ("album", "goods"):
+        if category == "album":
+            endpoint = "/api/catalog/search/physical-albums"
+            norm_forms = normalize_codes(forms, ALBUM_FORM_LOOKUP)
+            if norm_forms:
+                params["format"] = ",".join(norm_forms)
+        else:
+            endpoint = "/api/catalog/search/goods"
+            norm_forms = normalize_codes(forms, GOODS_FORM_LOOKUP)
+            if norm_forms:
+                params["category"] = ",".join(norm_forms)
 
-    else:  # goods
-        endpoint = "/api/catalog/search/goods"
-        norm_forms = normalize_codes(forms, GOODS_FORM_LOOKUP)
-        if norm_forms:
-            params["category"] = ",".join(norm_forms)
         pr = normalize_price_range(min_price=min_price, max_price=max_price)
         if pr:
             if pr[0] > DEFAULT_PRICE_MIN:

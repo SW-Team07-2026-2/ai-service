@@ -46,6 +46,7 @@ class ClientContext(BaseModel):
     chat_presentation: Literal["floating_panel", "fullscreen_pane"] | None = None
     bgm_playing: bool | None = None
     cart_count: int | None = None
+    feed_mode: Literal["recommend", "popular", "follow", "all"] | None = None
 
 
 class ActionResultPayload(BaseModel):

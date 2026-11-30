@@ -86,11 +86,12 @@ def test_raw_history_to_contents_trims_edges_and_restores_parts():
     contents = history.raw_history_to_contents(raw)
     # 앞쪽 초기 인사(model)와 뒤쪽 미완성 user는 제거됨
     assert contents[0].role == "user"
-    assert len(contents[0].parts) == 2
+    assert len(contents[0].parts) == 3
     assert contents[0].parts[1].file_data.file_uri.endswith("/abc")
+    assert any("시스템 참고" in (p.text or "") for p in contents[0].parts)
     assert contents[-1].role == "model"
-    assert any("이전 도구 실행 기록" in (p.text or "") for p in contents[-1].parts)
-    assert contents[-1].parts[-1].text == "홍대 공연입니다."
+    assert len(contents[-1].parts) == 1
+    assert contents[-1].parts[0].text == "홍대 공연입니다."
 
 
 def test_raw_history_to_contents_limits_old_attachments_to_text_placeholder(monkeypatch):

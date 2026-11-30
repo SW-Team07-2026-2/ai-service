@@ -47,6 +47,7 @@ ALLOWED_NAVIGATE_PATHS: tuple[str, ...] = (
     "/mypage/address",
     "/cart",
     "/alert",
+    "/terms",
 )
 
 _TOPIC_TEXTS: dict[str, str] = {

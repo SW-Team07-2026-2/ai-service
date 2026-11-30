@@ -268,8 +268,12 @@ def raw_history_to_frontend(raw_history: list[dict]) -> list[dict]:
     return formatted
 
 
-def raw_history_to_contents(raw_history: list[dict]) -> list[types.Content]:
-    """Redis 기록 -> Gemini Content 리스트 복원 (tool 기록 및 최근 N턴 멀티모달 파일 복원)"""
+def raw_history_to_contents(
+    raw_history: list[dict],
+    *,
+    allow_trailing_user: bool = False,
+) -> list[types.Content]:
+    """Redis 기록 -> Gemini Content 리스트 복원 (tool 기록은 user 메타데이터로 주입해 모델 모방 방지)"""
     user_indices = [
         idx
         for idx, item in enumerate(raw_history)
@@ -320,20 +324,22 @@ def raw_history_to_contents(raw_history: list[dict]) -> list[types.Content]:
             contents.append(types.Content(role="user", parts=parts))
 
         elif role == "tool":
-            # Gemini Thinking 모델은 thought_signature 없는 수동 function_call 복원 시
-            # MALFORMED_RESPONSE를 유발할 수 있어 과거 도구 기록은 안전한 텍스트 요약으로 주입
+            # role="model"에 도구 로그를 넣으면 LLM이 이를 모방해 텍스트로 출력할 수 있으므로
+            # 직전 user 턴의 시스템 참고 메타데이터로만 간결하게 부착한다.
             tool_name = item.get("tool", "unknown_tool")
-            tool_args = item.get("args") or {}
             tool_content = item.get("content", "")
-            summary = (
-                f"[이전 도구 실행 기록] {tool_name}"
-                f"({json.dumps(tool_args, ensure_ascii=False)}) -> "
-                f"{json.dumps(tool_content, ensure_ascii=False)}"
-            )
-            if contents and contents[-1].role == "model":
-                contents[-1].parts.append(types.Part(text=summary))
+            if tool_name == "control_ui" and isinstance(tool_content, dict):
+                step_count = len(tool_content.get("steps") or [])
+                summary = f"[시스템 참고: 이전 턴에서 화면 조작 {step_count}단계를 전달함]"
             else:
-                contents.append(types.Content(role="model", parts=[types.Part(text=summary)]))
+                compact_json = json.dumps(tool_content, ensure_ascii=False)
+                if len(compact_json) > constant.TOOL_HISTORY_MAX_CHARS:
+                    compact_json = compact_json[: constant.TOOL_HISTORY_MAX_CHARS].rstrip() + "..."
+                summary = f"[시스템 참고: 이전 턴 조회 결과({tool_name}) — {compact_json}]"
+
+            if contents and contents[-1].role == "user":
+                contents[-1].parts.append(types.Part(text=summary))
+            # 앞쪽 고아 tool 레코드는 무시
 
         elif role == "bot":
             content = str(item.get("content", "")).strip()
@@ -351,9 +357,10 @@ def raw_history_to_contents(raw_history: list[dict]) -> list[types.Content]:
     while contents and not is_plain_user(contents[0]):
         contents.pop(0)
 
-    # 끝 메시지가 AI 응답(model)으로 끝나도록 정리
-    while contents and contents[-1].role != "model":
-        contents.pop(-1)
+    # 끝 메시지가 AI 응답(model)으로 끝나도록 정리 (action_result 대기 중인 턴은 예외 허용)
+    if not allow_trailing_user:
+        while contents and contents[-1].role != "model":
+            contents.pop(-1)
 
     return contents
 

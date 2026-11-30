@@ -105,10 +105,13 @@ DEVICE_NAVIGATION_GUIDE: dict[str, str] = {
 OVERVIEW_GUIDE: str = (
     "INDIG는 인디 밴드 통합 플랫폼으로 5개 핵심 영역을 제공합니다: "
     "아티스트(/artist), 공연(/concert), 음반·LP(/album), 굿즈(/goods), 마이페이지(/mypage). "
-    "추가로 장바구니(/cart), 알림함(/alert), 공연 좌석 예매(/booking/*), 주문/결제(/checkout), BGM 플레이어, AI 챗봇 딘디를 지원합니다."
+    "추가로 장바구니(/cart), 음반·굿즈 주문/결제(/checkout, 토스페이먼츠), 공연 좌석 예매(/booking/seat/*, /booking/pay/* — 대기열·좌석 선택·토스페이먼츠 결제 완료), "
+    "결제 결과(/payments/success, /payments/fail), 알림함(/alert), 이용약관(/terms), BGM 플레이어, AI 챗봇 딘디를 모두 정식 지원합니다. "
+    "단, 공연 좌석 예매 페이지에서는 빠른 속도·편법(매크로) 방지·보안을 위해 챗봇이 비활성화되어 사용할 수 없으며 AI 화면 조작도 불가능합니다."
 )
 
 BGM_CHAT_GUIDE: str = (
-    "BGM은 채팅으로 'BGM 켜줘/꺼줘'라고 말하면 control_ui가 아닌 control_bgm 스킬로 바로 제어할 수 있습니다. "
-    "채팅창에서는 이미지·음원·영상·문서(최대 1MB) 첨부 분석, 답변 중단, 답변 복사, 새 대화 초기화가 가능합니다."
+    "BGM은 채팅으로 'BGM 켜줘/꺼줘'라고 말하면 control_ui가 아닌 control_bgm 스킬로 재생/일시정지할 수 있습니다(곡 변경·다음 곡은 미지원). "
+    "채팅창에서는 이미지·음원·영상·문서(최대 1MB) 첨부 분석, 답변 중단, 답변 복사, 새 대화 초기화가 가능합니다. "
+    "참고로 공연 예매 페이지(/booking/*)에서는 공정한 티켓팅·속도·보안을 위해 챗봇이 제공되지 않습니다."
 )

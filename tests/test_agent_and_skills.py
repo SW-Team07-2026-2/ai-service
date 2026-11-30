@@ -225,4 +225,156 @@ async def test_get_my_activity_and_catalog_detail(monkeypatch):
     set_current_user_auth("", "")
 
 
+async def test_get_catalog_detail_merges_album_and_artist_rich_fields(monkeypatch):
+    from app.chatbot.skills import user_activity as ua_mod
+
+    long_bio = "가" * 600
+
+    class FakeResponse:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        async def get(self, url: str, headers: dict, timeout: float):
+            if url.endswith("/api/catalog/products/101"):
+                return FakeResponse(
+                    200,
+                    {
+                        "isSuccess": True,
+                        "result": {
+                            "id": 101,
+                            "albumId": 501,
+                            "name": "한로로 정규 1집 LP",
+                            "description": "한정판 컬러 바이닐",
+                            "detailImageUrls": ["https://example.com/img1.png"],
+                            "options": [{"id": 1, "name": "LP", "price": 45000, "qty": 3, "soldOut": False}],
+                        },
+                    },
+                )
+            if url.endswith("/api/catalog/albums/501"):
+                return FakeResponse(
+                    200,
+                    {
+                        "isSuccess": True,
+                        "result": {
+                            "id": 501,
+                            "title": "이상비행",
+                            "description": long_bio,
+                            "genres": ["INDIE_ROCK"],
+                            "tracks": [{"trackNo": 1, "title": "입춘"}],
+                        },
+                    },
+                )
+            if url.endswith("/api/catalog/artists/7"):
+                return FakeResponse(
+                    200,
+                    {
+                        "isSuccess": True,
+                        "result": {
+                            "id": 7,
+                            "name": "한로로",
+                            "bio": long_bio,
+                            "profileUrl": "https://example.com/profile.png",
+                            "members": [{"name": "한로로", "role": "보컬"}],
+                        },
+                    },
+                )
+            if "/api/concerts?artistId=7" in url:
+                return FakeResponse(
+                    200,
+                    {
+                        "isSuccess": True,
+                        "result": {"items": [{"id": 99, "title": "한로로 단독 공연"}]},
+                    },
+                )
+            return FakeResponse(404, {"isSuccess": False})
+
+    monkeypatch.setattr(ua_mod, "get_backend_client", lambda: FakeClient())
+
+    album_res = await skill.get_catalog_detail("album", 101)
+    assert album_res["data"]["options"][0]["price"] == 45000
+    assert album_res["data"]["albumDescription"] == long_bio
+    assert album_res["data"]["tracks"][0]["title"] == "입춘"
+    assert "detailImageUrls" not in album_res["data"]
+
+    artist_res = await skill.get_catalog_detail("artist", 7)
+    assert artist_res["data"]["bio"] == long_bio
+    assert "profileUrl" not in artist_res["data"]
+    assert artist_res["data"]["concerts"][0]["title"] == "한로로 단독 공연"
+
+
+async def test_set_filter_ui_control_and_filter_catalog(monkeypatch):
+    from app.chatbot.skills import user_activity as ua_mod
+
+    ui_res = skill.control_ui([
+        skill.UiActionStep(
+            type="set_filter",
+            target="concert",
+            filters={
+                "dateRange": ["2026-11-30", "2026-12-07"],
+                "regions": ["서울", "부산"],
+                "genres": ["인디록"],
+            },
+            caption="일주일 공연 필터 적용",
+        )
+    ])
+    assert ui_res["action"] == "ui_sequence"
+    step = ui_res["steps"][0]
+    assert step["type"] == "set_filter"
+    assert step["target"] == "concert"
+    assert step["filters"]["dateRange"] == ["2026-11-30", "2026-12-07"]
+    assert step["filters"]["regions"] == ["SEOUL", "BUSAN"]
+    assert step["filters"]["genres"] == ["INDIE_ROCK"]
+
+    captured_urls: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, body: dict):
+            self.status_code = 200
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        async def get(self, url: str, headers: dict, timeout: float):
+            captured_urls.append(url)
+            return FakeResponse({"isSuccess": True, "result": {"items": [{"id": 1, "title": "테스트 공연"}]}})
+
+    monkeypatch.setattr(ua_mod, "get_backend_client", lambda: FakeClient())
+
+    concert_res = await skill.filter_catalog(
+        category="concert",
+        date_from="2026-11-30",
+        date_to="2026-12-07",
+        regions=["서울"],
+        genres=["인디 록"],
+    )
+    assert concert_res["count"] == 1
+    assert "/api/concerts?" in captured_urls[0]
+    assert "from=2026-11-30" in captured_urls[0]
+    assert "to=2026-12-07" in captured_urls[0]
+    assert "region=SEOUL" in captured_urls[0]
+    assert "genre=INDIE_ROCK" in captured_urls[0]
+    assert "saleStatus=ON_SALE%2CSCHEDULED" in captured_urls[0]
+
+    goods_res = await skill.filter_catalog(
+        category="goods",
+        forms=["티셔츠"],
+        max_price=30000,
+        exclude_sold_out=True,
+    )
+    assert goods_res["count"] == 1
+    assert "/api/catalog/search/goods?" in captured_urls[1]
+    assert "category=TSHIRT" in captured_urls[1]
+    assert "maxPrice=30000" in captured_urls[1]
+    assert "excludeSoldOut=true" in captured_urls[1]
+
+
+
+
 

@@ -33,7 +33,7 @@ CATALOG_TARGETS: dict[str, dict[str, Any]] = {
         "actions": ("click", "highlight"),
         "safety": "safe",
         "topic": "catalog",
-        "desc": "적용된 모든 필터 조건을 한 번에 초기화",
+        "desc": "적용된 필터가 1개 이상 활성화된 상태에서만 화면에 나타나는 초기화 버튼 (필터가 0개면 원래 표시되지 않음)",
     },
     "feed-option": {
         "label": "피드 옵션 버튼",
@@ -41,7 +41,7 @@ CATALOG_TARGETS: dict[str, dict[str, Any]] = {
         "actions": ("click", "highlight"),
         "safety": "safe",
         "topic": "catalog",
-        "desc": "모바일에서 추천/인기/팔로잉 피드 선택 메뉴 열기",
+        "desc": "모바일에서 추천/인기/팔로우 피드 선택 메뉴 열기",
     },
     "content-refresh": {
         "label": "목록 새로고침 버튼",
@@ -134,14 +134,26 @@ CATALOG_TARGETS: dict[str, dict[str, Any]] = {
 }
 
 CATALOG_GUIDE: str = (
-    "카탈로그(아티스트·공연·앨범·굿즈)에서는 검색(search-input), 필터(filter-toggle → chip:<라벨>), "
-    "피드 전환(PC: chip:추천/인기/팔로잉, 모바일: feed-option → option:<라벨>)이 가능합니다. "
-    "[카테고리별 주요 필터] 아티스트: 장르·성별·형태 / 공연: 날짜·장르·지역·예매 상태·'종료된 공연 포함' 토글 / "
-    "앨범: 형태(CD/LP 등)·가격대·'품절 제외' 토글(chip:품절 제외) / 굿즈: 종류·가격대·'품절 제외' 토글(chip:품절 제외). "
-    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, "
-    "목록 카드 클릭 시 가수 이름만 쓰지 말고 'card:폼폼푸린'처럼 구체적인 상품명을 사용하세요. "
-    "또한 semantic_search_catalog로 정확한 item_id를 이미 찾았다면 navigate('/goods/{item_id}' 등)로 상세 페이지에 바로 이동한 뒤 "
-    "보유 음반 등록(album-collection), 옵션 선택(detail-option-select → option:<옵션명>), 수량 조절(detail-qty-plus / detail-qty-minus), "
-    "장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행할 수 있습니다. "
-    "(참고: 공연 좌석 예매 기능은 현재 준비 중이므로 공연 예매 조작은 지원하지 않습니다.)"
+    "카탈로그(아티스트·공연·앨범·굿즈)에서는 검색(search-input), 필터 적용(set_filter 또는 filter-toggle → chip:<라벨>), "
+    "피드 전환(PC: chip:추천 / chip:인기 / chip:팔로우, 모바일: feed-option → option:추천/인기/팔로우, 또는 set_filter의 feedMode='recommend'|'popular'|'follow')이 가능합니다. "
+    "[피드 탭 3종 — 중요!] 평소 화면에는 오직 '추천' · '인기' · '팔로우' 3개 탭만 존재합니다('전체' 탭은 검색어 입력 시에만 자동 표시되므로 평소에는 절대 '전체' 탭을 클릭하려 하지 마세요!). "
+    "• 추천(recommend): 개인화 맞춤 추천 / • 인기(popular): 인기순 목록 / • 팔로우(follow): 내가 팔로우한 아티스트 관련 항목만 표시. "
+    "[정렬(Sort) — 팔로우 피드 전용] 정렬 옵션은 '추천'·'인기' 피드에는 없으며, 오직 '팔로우' 피드 탭이 선택된 상태에서 필터 패널을 열었을 때만 나타납니다. 정렬 기준은 딱 3가지(최근 팔로우순, 팔로워순, 업데이트순)뿐이며 공연 일자순·최신 등록순·가격순 같은 별도 정렬은 존재하지 않습니다. "
+    "사용자가 '팔로우 말고', '전체로 보여줘', '추천/인기로 바꿔줘'라고 하면 반드시 '추천'(feedMode='recommend') 또는 '인기'(feedMode='popular')로 전환하세요. "
+    "[화면 필터 직접 적용(set_filter) — 최우선 권장] 날짜 범위, 가격대, 지역·장르·예매 상태·품절 제외·피드 탭 전환을 화면에 적용할 때는 "
+    "control_ui의 `type='set_filter', target='concert'|'album'|'goods'|'artist', filters={...}`를 사용하세요! "
+    "(예: `type='set_filter', target='concert', filters={'feedMode': 'recommend', 'dateRange': ['2026-11-30', '2026-12-07'], 'regions': ['서울']}`). "
+    "[카테고리별 전체 필터 항목 — 현재 페이지에 없는 다른 탭 필터를 절대 누르지 마세요!] "
+    "• 공통 장르 전체(23개, 아티스트·공연에서만 사용): 인디 록, 얼터너티브, 개러지, 펑크, 하드코어, 이모, 메탈, 포스트 록, 슈게이즈, 사이키델릭, 인디 팝, 드림 팝, 신스 팝, 시티 팝, 포크, 일렉트로닉, R&B/소울, 힙합, 재즈, 블루스, 펑크(Funk), 스카/레게, 기타. "
+    "• 아티스트(/artist): 성별(남자, 여자, 혼성), 형태(솔로, 팀), 장르(위 23개)만 존재 (지역·날짜·가격대·품절 제외 없음). "
+    "• 공연(/concert): 공연 기간(dateRange: YYYY-MM-DD~YYYY-MM-DD), 지역(17개: 경기, 서울, 인천, 강원, 충북, 충남, 대전, 세종, 전북, 전남, 광주, 경북, 경남, 부산, 대구, 울산, 제주), 장르(위 23개), 예매 상태(판매중, 판매전), 유형(단독, 페스티벌), '종료된 공연 포함'(includeEnded) 토글만 존재 (가격대·품절 제외 없음). "
+    "• 앨범(/album): 형태(LP, CD, 카세트), 가격대(priceRange: 0~150,000원), '품절 제외'(excludeSoldOut) 토글만 존재 (지역·날짜·장르 없음). "
+    "• 굿즈(/goods): 종류(9개: 티셔츠, 아우터, 키링, 피크, 머플러, 스카프, 가방, 모자, 기타), 가격대(priceRange: 0~150,000원), '품절 제외'(excludeSoldOut) 토글만 존재 (지역·날짜·장르 없음). "
+    "(참고: 필터 초기화 버튼은 아티스트·공연·앨범·굿즈 4개 탭 모두에 존재하지만, 적용된 필터가 1개 이상 활성화되었을 때만 화면에 표시됩니다. 필터가 없으면 이미 초기화된 상태입니다.) "
+    "[상세 페이지 기능] 아티스트 상세(/artist/{id}): 소개·팔로우(artist-follow)·관련 공연/음반/굿즈 / "
+    "공연 상세(/concert/{id}): 일정·공연장·출연 라인업·유의사항·약관 확인, 다회차 공연 시 회차 선택, 예매 오픈 전 상태 새로고침, '예매하기' 버튼으로 공연 좌석 예매 진입, 이미 예매한 회차는 '예매 내역 보기' 및 입장 QR 바로 열기 지원 / "
+    "앨범 상세(/album/{id})·굿즈 상세(/goods/{id}): 보유 음반 등록(album-collection), 형태/옵션 선택(detail-primary-option, detail-option-select → option:<옵션명>), 수량 조절(detail-qty-plus / detail-qty-minus), 장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행 가능. "
+    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 가수 이름만 쓰지 말고 구체적인 상품명을 사용하세요. "
+    "semantic_search_catalog 또는 filter_catalog로 정확한 item_id를 찾았다면 navigate('/goods/{item_id}', '/concert/{item_id}' 등)로 상세 페이지에 바로 이동할 수 있습니다. "
+    "[공연 예매 주의] 공연 예매 기능은 정식 제공 중이지만, 공연 예매 페이지에서는 빠른 속도·편법 방지·보안을 위해 챗봇이 비활성화되므로 AI는 공연 상세 페이지 이동 및 절차 안내까지만 가능하고 실제 예매 화면 조작은 할 수 없습니다."
 )

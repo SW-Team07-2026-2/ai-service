@@ -120,6 +120,9 @@ def _format_tool_call_detail(tool_name: str, tool_args: dict[str, Any]) -> str |
         cat = str(tool_args.get("category") or "").strip()
         item_id = tool_args.get("item_id")
         return f"상세/재고 확인 ({cat} #{item_id})" if cat and item_id else "상세 정보 확인"
+    if tool_name == "filter_catalog":
+        cat = str(tool_args.get("category") or "").strip()
+        return f"필터 조건 목록 조회 ({cat})" if cat else "필터 조건 목록 조회"
     return None
 
 
@@ -179,6 +182,10 @@ def _format_tool_result_detail(
     if tool_name == "get_catalog_detail" and isinstance(tool_result, dict):
         cat = str(tool_result.get("category") or "상품")
         return f"확인 완료 ({sec}): {cat} 실시간 상세/재고 확인"
+    if tool_name == "filter_catalog" and isinstance(tool_result, dict):
+        cat = str(tool_result.get("category") or "카탈로그")
+        cnt = int(tool_result.get("count") or 0)
+        return f"확인 완료 ({sec}): {cat} 조건 일치 {cnt}건 확인"
     return None
 
 
@@ -259,7 +266,9 @@ async def stream_conversation_events(
         return
 
     raw_history = await get_raw_chat_history(user_uuid)
-    history_contents = raw_history_to_contents(raw_history)
+    history_contents = raw_history_to_contents(
+        raw_history, allow_trailing_user=is_action_followup
+    )
     set_current_user_uuid(user_uuid)
     set_current_client_context(client_context)
 
@@ -289,10 +298,14 @@ async def stream_conversation_events(
             if message_text
             else f"[{format_model_time()}] 첨부된 파일을 확인하고 분석해 줘."
         )
-    contents: list[types.Content] = [
-        *history_contents,
-        types.Content(role="user", parts=[types.Part(text=timed_text), *file_parts]),
-    ]
+    if is_action_followup and history_contents and history_contents[-1].role == "user":
+        history_contents[-1].parts.append(types.Part(text=timed_text))
+        contents: list[types.Content] = list(history_contents)
+    else:
+        contents = [
+            *history_contents,
+            types.Content(role="user", parts=[types.Part(text=timed_text), *file_parts]),
+        ]
 
     try:
         client = get_genai_client()

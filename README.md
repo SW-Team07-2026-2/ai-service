@@ -1,10 +1,14 @@
 # INDIG AI Service
 
-인디 밴드 통합 관리 플랫폼(INDIG)의 AI 챗봇 서비스입니다.  
-FastAPI와 PydanticAI(Google Gemini) 기반으로 실시간 SSE 스트리밍 대화, 멀티모달 파일 질의응답, 웹 검색 기능을 제공합니다.
+인디 밴드 플랫폼(INDIG)의 AI 서비스입니다.  
+**AI 챗봇(`/api/chatbot/**`)**과 **개인화 추천·시맨틱 검색(`/api/recommender/**`)** API를 제공합니다.
 
 ## 문서
 
 - [환경 변수 가이드 (docs/env.md)](docs/env.md)
-- [API 명세서 (docs/api.md)](docs/api.md)
+- [챗봇 API 명세서 (docs/chatbot-api.md)](docs/chatbot-api.md)
+- [추천 API 명세서 (docs/recommender-api.md)](docs/recommender-api.md)
 
+## 배포
+
+- [배포 가이드 (docs/deploy.md)](docs/deploy.md)

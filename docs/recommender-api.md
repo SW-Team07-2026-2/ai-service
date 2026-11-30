@@ -1,0 +1,112 @@
+# INDIG AI Service - 추천 API 명세서
+
+- **인증**: 로그인 필수 경로는 `AT` 쿠키(또는 `Authorization: Bearer <token>`)로 메인 백엔드 `GET /api/auth/me` 검증. 공개(로그인 선택) 경로는 쿠키가 있으면 미세 개인화 적용.
+- **관리자 경로**: `/api/recommender/admin/**`는 클러스터 내부/Studio 전용이며 `X-Admin-Secret` 헤더 검증(외부 Gateway 차단 권장).
+- **에러**: `400`(잘못된 필터/가격 범위), `401`(인증 실패), `403`(관리자 시크릿 불일치), `404`(대상 없음), `503`(운영 관리자 시크릿 미설정).
+
+---
+
+## 엔드포인트 요약
+
+### 1. 서비스 API (`/api/recommender/**`)
+
+| Method | Endpoint | 인증 | 호출 시점 / 용도 |
+| :--- | :--- | :---: | :--- |
+| **`GET`** | `/api/recommender/status` | 공개 | 추천 인덱스 준비 상태 확인 |
+| **`GET`** | `/api/recommender/{tab}` | 로그인 | 로그인 유저 개인화 추천 목록 (`추천` 피드) |
+| **`GET`** | `/api/recommender/popular/{tab}` | 공개 | 비로그인/공통 인기 목록 (`인기` 피드 · 비로그인 `추천` 폴백) |
+| **`GET`** | `/api/recommender/similar/{target_type}/{item_id}` | 공개(로그인 선택) | 상세 페이지 하단 비슷한 아이템 가로레일 |
+| **`GET`** | `/api/recommender/onboarding/similar` | 공개 | 회원가입 온보딩(`/welcome`) 유사 아티스트 추가 추천 |
+| **`POST`** | `/api/recommender/semantic-search` | 공개(로그인 선택) | 자연어 기반 시맨틱 검색 |
+| **`POST`** | `/api/recommender/feedback` | 로그인 | *(선택)* 단건 행동 피드백 즉시 반영 |
+
+### 2. 관리자 API (`/api/recommender/admin/**`, `X-Admin-Secret` 필수)
+
+| Method | Endpoint | 호출 시점 / 용도 |
+| :--- | :--- | :--- |
+| **`GET`** | `/api/recommender/admin/status` | 카테고리별 인덱싱 건수, 스냅샷 버전, 마지막 동기화·백업 시각 조회 |
+| **`POST`** | `/api/recommender/admin/sync` | 전체 카탈로그·공연 즉시 증분 재동기화 |
+| **`POST`** | `/api/recommender/admin/items/{target_type}/{item_id}/upsert` | Studio에서 아이템 등록·수정 승인 직후 단건 즉시 반영 |
+| **`DELETE`** | `/api/recommender/admin/items/{target_type}/{item_id}` | Studio에서 아이템 삭제·비공개 직후 인덱스에서 즉시 제거 |
+| **`POST`** | `/api/recommender/admin/reload-artifact` | 신규 학습 아티팩트(`.npz`, `metadata.json`) 무중단 리로드 |
+| **`POST`** | `/api/recommender/admin/flush-writeback` | Redis dirty 유저 취향 벡터 즉시 백엔드 DB 백업 |
+| **`POST`** | `/api/recommender/admin/cache/clear` | 전 카테고리 인기 목록 캐시 즉시 초기화 |
+
+---
+
+## 공통 경로 값
+
+- **`tab`**: `artists` | `physical-albums` | `goods` | `concerts`
+- **`target_type`**: `ARTIST` | `PHYSICAL_ALBUM` | `GOODS` | `CONCERT`
+
+---
+
+## API 상세
+
+### 1. `GET /api/recommender/{tab}` · `GET /api/recommender/popular/{tab}`
+
+#### Query Parameters
+- 페이징: `page` (기본 `0`, `>= 0`), `size` (기본 `20`, `1~50`)
+- 필터 (v2 칩 필터 호환, 콤마 또는 반복 파라미터 모두 지원):
+  - `artists`: `genre`, `gender`, `composition`
+  - `physical-albums`: `format`, `minPrice`, `maxPrice`, `excludeSoldOut`
+  - `goods`: `category`, `minPrice`, `maxPrice`, `excludeSoldOut`
+  - `concerts`: `saleStatus`, `type`, `region`, `genre`, `from` (`YYYY-MM-DD`), `to` (`YYYY-MM-DD`)
+
+#### Response (`200 OK`)
+```json
+{
+  "items": [
+    {
+      "item_id": 201,
+      "target_type": "CONCERT",
+      "score": 0.8421,
+      "reason_type": "FAVORITE_ARTIST",
+      "reason_text": "자주 본 한로로 관련 추천",
+      "data": { "...기존 v2 목록 항목 DTO..." }
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "hasNext": true,
+  "degraded": false
+}
+```
+> 인덱스 미준비 시에도 500 대신 `200 OK` + `items: [], degraded: true`를 반환합니다.
+
+---
+
+### 2. `GET /api/recommender/similar/{target_type}/{item_id}`
+- Query: `size` (기본 `10`, `1~30`).
+- Response: 위 `RecommendationPage` 형식 (`PHYSICAL_ALBUM`은 `productId` 또는 `albumId` 모두 조회 가능).
+
+---
+
+### 3. `GET /api/recommender/onboarding/similar`
+- Query: `artistId` (선택, 없으면 인기순), `exclude` (쉼표 구분 제외 ID), `size` (기본 `24`, `1~50`).
+- Response: `{"items": [ArtistItem, ...]}`
+
+---
+
+### 4. `POST /api/recommender/semantic-search`
+- Request: `{"query": "비 오는 날 잔잔한 인디", "categories": ["artists", "concerts"], "size": 10}` (`categories` 생략 시 전체 카테고리).
+- Response: `{"query": "...", "items": [RecommendedItem, ...], "degraded": false}`
+
+---
+
+### 5. `POST /api/recommender/feedback` *(선택)*
+- Request: `{"target_type": "CONCERT", "target_id": 201, "metric_type": "DETAIL_VIEW", "metric_value": 1, "artist_id": null}`
+- Response: `202 Accepted` `{"ok": true}`
+
+---
+
+## 추천 서버 → 메인 백엔드 호출 경로
+
+| 경로 | 용도 | 인증 |
+| :--- | :--- | :--- |
+| `GET /api/catalog/**`, `GET /api/concerts` | 1시간 주기 카탈로그·공연 증분 동기화 | 공개 |
+| `GET /ingest/members/{userId}/metrics?limit=100` | 유저 행동 메트릭 5분 주기 동기화 | HMAC (`ingest.member-keys.*`) |
+| `GET`/`PUT /ingest/members/{userId}/embedding` | 유저 취향 벡터 복구 · 15분 주기 백업 | HMAC (`ingest.member-keys.*`) |
+
+> **HMAC 헤더**: `X-Ingest-Key-Id`, `X-Ingest-Timestamp`, `X-Ingest-Nonce`, `X-Ingest-Signature`  
+> **서명 문자열**: `METHOD\nPATH+QUERY\nTIMESTAMP\nNONCE\nSHA256(BODY_HEX)`

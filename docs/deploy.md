@@ -1,17 +1,17 @@
 # INDIG 챗봇 - 배포 · Gateway 연결
 
-> `Dockerfile` · `.github/workflows/ci.yml` 배포 설정과 함께 `app/main.py` 에서 `/api/chatbot` 경로를 함께 제공합니다.
+> `Dockerfile` · `.github/workflows/ci.yml` 배포 설정과 함께 `app/chatbot/api.py` 에서 `/api/chatbot` 경로로 라우터를 제공합니다.
 
 ## 1. Gateway 경로
 
 운영에서는 Gateway(`https://api.indig.co.kr`)가 `/api/chatbot/**` 를 **경로 변경 없이** 챗봇으로 넘깁니다.
-`app/main.py` 에서 기존 `/chat` 라우터를 `/api/chatbot` 아래에도 열어 줍니다. 핸들러 · 인증은 기존과 같습니다.
+로컬과 운영 모두 동일한 `/api/chatbot` prefix 경로를 사용합니다.
 
 | 로컬 (`uvicorn app.main:app`) | 운영 (Gateway 경유) |
 | :--- | :--- |
-| `GET /chat` | `GET /api/chatbot/chat` |
-| `POST /chat/upload` | `POST /api/chatbot/chat/upload` |
-| `POST /chat` | `POST /api/chatbot/chat` |
+| `GET /api/chatbot/chat` | `GET /api/chatbot/chat` |
+| `POST /api/chatbot/chat/upload` | `POST /api/chatbot/chat/upload` |
+| `POST /api/chatbot/chat` | `POST /api/chatbot/chat` |
 
 Gateway 를 지날 때 지켜야 하는 것:
 
@@ -22,22 +22,25 @@ Gateway 를 지날 때 지켜야 하는 것:
 
 ## 2. 운영 환경 변수
 
-값은 manifests 레포 `services/chatbot/` 에 있습니다. 키 2개는 클러스터 Secret `app-secrets` 에서 들어옵니다.
+값은 manifests 레포 `services/ai/` 에 있습니다. 키 3개는 클러스터 Secret `app-secrets` 에서 들어옵니다. 이름 변경 내용은 `docs/ai-service-migration.md` 를 봅니다.
 
 | 변수 | 운영 값 |
 | :--- | :--- |
 | `ENVIRONMENT` | `prod` |
 | `CORS_ORIGINS` | `https://indig.co.kr` |
-| `REDIS_URL` | `redis://redis-chatbot:6379/0` (챗봇 전용 Redis) |
-| `BACKEND_URL` | `https://api.indig.co.kr` |
-| `LLM_MODEL` | `google:gemini-flash-lite-latest` |
-| `GEMINI_API_KEY` | Secret `app-secrets` 의 `chatbot.gemini.api-key` |
-| `EXA_API_KEY` | Secret `app-secrets` 의 `chatbot.exa.api-key` |
+| `REDIS_URL` | `redis://redis-chatbot:6379/0` (챗봇, 추천 Redis) |
+| `BACKEND_URL` | `http://gateway:8080` (클러스터 안 Gateway) |
+| `BACKEND_HOST` | `api.indig.co.kr` (`/api` 호출에만 붙임) |
+| `INGEST_MEMBER_KEY_ID` | `recommender-2026-11` |
+| `INGEST_MEMBER_SECRET` | Secret `app-secrets` 의 `ingest.member-keys.recommender-2026-11` |
+| `LLM_MODEL` | `gemini-flash-lite-latest` |
+| `GEMINI_API_KEY` | Secret `app-secrets` 의 `ai.gemini.api-key` |
+| `EXA_API_KEY` | Secret `app-secrets` 의 `ai.exa.api-key` |
 
 ## 3. 배포 흐름
 
 1. 작업 브랜치 → `develop` PR (앱 기동 확인만 돕니다 — `import app.main`)
-2. `develop` → `main` 머지 → CI 가 arm64 이미지를 ECR `indig-chatbot:<커밋 SHA>` 로 올리고, manifests 레포의 이미지 태그를 고쳐 커밋합니다
+2. `develop` → `main` 머지 → CI 가 arm64 이미지를 ECR `indig-ai:<커밋 SHA>` 로 올리고, manifests 레포의 이미지 태그를 고쳐 커밋합니다
 3. ArgoCD 가 manifests `main` 을 읽어 클러스터에 반영합니다
 
 컨테이너는 UID 10001 · 루트 파일시스템 읽기 전용으로 돕니다. 파일은 `/tmp` 에만 쓸 수 있습니다.
@@ -45,7 +48,7 @@ Gateway 를 지날 때 지켜야 하는 것:
 로컬에서 이미지 확인:
 
 ```sh
-docker build -t indig-chatbot:local .
-docker run --rm -p 8000:8000 --env-file .env indig-chatbot:local
+docker build -t indig-ai:local .
+docker run --rm -p 8000:8000 --env-file .env indig-ai:local
 ```
 

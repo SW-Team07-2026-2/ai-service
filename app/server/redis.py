@@ -13,7 +13,7 @@ __all__ = [
 _redis: Redis | None = None
 
 def get_client() -> Redis:
-    """Redis 클라이언트 갯
+    """Redis 클라이언트 반환
 
     Returns:
         redis.asyncio.Redis

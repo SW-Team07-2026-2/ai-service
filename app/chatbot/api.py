@@ -1,5 +1,5 @@
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
@@ -9,6 +9,7 @@ from app.server.auth import get_user_uuid
 from .conversation import stream_conversation_events
 from .history import (
     RedisServiceUnavailable,
+    clear_chat_history,
     get_raw_chat_history,
     raw_history_to_frontend,
 )
@@ -38,10 +39,38 @@ class ChatAttachment(BaseModel):
         return self
 
 
+class ClientContext(BaseModel):
+    nickname: str | None = Field(default=None, max_length=50)
+    current_path: str = Field(default="/", max_length=200)
+    device: Literal["pc", "mobile"] = Field(default="pc")
+    chat_presentation: Literal["floating_panel", "fullscreen_pane"] | None = None
+    bgm_playing: bool | None = None
+    cart_count: int | None = None
+
+
+class ActionResultPayload(BaseModel):
+    status: Literal["completed", "aborted", "failed"]
+    completed_steps: int = Field(default=0, ge=0, le=20)
+    total_steps: int = Field(default=0, ge=0, le=20)
+    details: list[str] = Field(default_factory=list)
+    error: str | None = Field(default=None, max_length=300)
+
+
 class ChatRequest(BaseModel):
-    message: str = Field(default="", description="사용자 질문 또는 지시 텍스트")
+    message: str = Field(
+        default="",
+        max_length=constant.CHAT_MAX_MESSAGE_LENGTH,
+        description="사용자 질문 또는 지시 텍스트",
+    )
     attachments: list[ChatAttachment] = Field(
         default_factory=list, description="Google Gemini File API에 업로드된 첨부 파일 목록"
+    )
+    client_context: ClientContext | None = Field(
+        default=None, description="프론트엔드 현재 기기·페이지·상태 컨텍스트"
+    )
+    action_result: ActionResultPayload | None = Field(
+        default=None,
+        description="프론트엔드 UI 자동 조작 완료/중단/실패 후 자동 보고 페이로드 (유저 발화와 분리 처리)",
     )
 
 
@@ -56,6 +85,31 @@ async def get_chat_history(user_uuid: UserUUID):
         raw_history = await get_raw_chat_history(user_uuid)
     except RedisServiceUnavailable as e:
         logger.error(f"Redis 연결 실패: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="챗봇 시스템 문제 발생.",
+        ) from e
+
+    frontend_messages = raw_history_to_frontend(raw_history)
+    total_count = len(raw_history)
+
+    return {
+        "count": len(frontend_messages),
+        "total_count": total_count,
+        "has_truncated": total_count >= constant.CHAT_MAX,
+        "messages": frontend_messages,
+    }
+
+
+@router.delete("/chat")
+async def reset_chat_history(user_uuid: UserUUID):
+    """
+    단기 대화 기록을 초기화하고 새 첫인사를 반환
+    """
+    try:
+        raw_history = await clear_chat_history(user_uuid)
+    except RedisServiceUnavailable as e:
+        logger.error(f"Redis 대화 초기화 실패: {e}")
         raise HTTPException(
             status_code=503,
             detail="챗봇 시스템 문제 발생.",
@@ -123,8 +177,10 @@ async def chat(payload: ChatRequest, request: Request, user_uuid: UserUUID):
     - event: done       -> data: {"status": "completed"}
     - event: error      -> data: {"error": "...", "code": "..."}
     """
-    # 첨부 파일 목록 직렬화 (Pydantic 모델 -> dict)
+    # 첨부 파일 및 클라이언트 컨텍스트/액션 결과 직렬화 (Pydantic 모델 -> dict)
     attachments_data = [att.model_dump() for att in payload.attachments]
+    client_context_data = payload.client_context.model_dump() if payload.client_context else None
+    action_result_data = payload.action_result.model_dump() if payload.action_result else None
 
     async def sse_event_generator():
         try:
@@ -132,6 +188,8 @@ async def chat(payload: ChatRequest, request: Request, user_uuid: UserUUID):
                 user_uuid=user_uuid,
                 message=payload.message,
                 attachments=attachments_data,
+                client_context=client_context_data,
+                action_result=action_result_data,
                 is_disconnected_check=request.is_disconnected,
             ):
                 yield ServerSentEvent(

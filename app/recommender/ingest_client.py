@@ -7,6 +7,7 @@ v2 API 명세서 9장:
 - 서명 문자열: METHOD\nPATH+QUERY\nTIMESTAMP\nNONCE\nSHA256(BODY)
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -46,11 +47,11 @@ def build_ingest_headers(
     nc = nonce or uuid.uuid4().hex
     body_hash = hashlib.sha256(body_bytes).hexdigest()
     signing_str = f"{method.upper()}\n{path_with_query}\n{ts}\n{nc}\n{body_hash}"
-    signature = hmac.new(
+    signature = base64.b64encode(hmac.new(
         setting.INGEST_MEMBER_SECRET.encode("utf-8"),
         signing_str.encode("utf-8"),
         hashlib.sha256,
-    ).hexdigest()
+    ).digest()).decode("ascii")  # Gateway IngestSignatureVerifier 는 Base64 로 읽음
 
     headers = {
         "X-Ingest-Key-Id": setting.INGEST_MEMBER_KEY_ID.strip(),
@@ -58,8 +59,7 @@ def build_ingest_headers(
         "X-Ingest-Nonce": nc,
         "X-Ingest-Signature": signature,
     }
-    if setting.BACKEND_HOST.strip():
-        headers["Host"] = setting.BACKEND_HOST.strip()
+    # Host 는 덮어쓰지 않음 - Gateway IngestFilter 는 내부 이름(gateway...) Host 만 받음 (BACKEND_HOST 는 /api 용)
     return headers
 
 

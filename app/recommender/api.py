@@ -7,7 +7,6 @@ from app.config import setting
 from app.server.auth import get_user_uuid
 from . import service
 from .schemas import (
-    FeedbackRequest,
     RecommendCategory,
     RecommendationPage,
     SemanticSearchRequest,
@@ -229,13 +228,6 @@ async def semantic_search(
         size=payload.size,
         user_uuid=user_uuid,
     )
-
-
-@router.post("/feedback", status_code=status.HTTP_202_ACCEPTED)
-async def submit_feedback(payload: FeedbackRequest, user_uuid: UserUUID):
-    """실시간 행동/관심없음 피드백 반영 (로그인 필요)"""
-    await service.apply_feedback(user_uuid=user_uuid, feedback=payload)
-    return {"ok": True}
 
 
 @router.get("/{tab}", response_model=RecommendationPage)

@@ -18,7 +18,6 @@
 | **`GET`** | `/api/recommender/similar/{target_type}/{item_id}` | 공개(로그인 선택) | 상세 페이지 하단 비슷한 아이템 가로레일 |
 | **`GET`** | `/api/recommender/onboarding/similar` | 공개 | 회원가입 온보딩(`/welcome`) 유사 아티스트 추가 추천 |
 | **`POST`** | `/api/recommender/semantic-search` | 공개(로그인 선택) | 자연어 기반 시맨틱 검색 |
-| **`POST`** | `/api/recommender/feedback` | 로그인 | *(선택)* 단건 행동 피드백 즉시 반영 |
 
 ### 2. 관리자 API (`/api/recommender/admin/**`, `X-Admin-Secret` 필수)
 
@@ -91,12 +90,6 @@
 ### 4. `POST /api/recommender/semantic-search`
 - Request: `{"query": "비 오는 날 잔잔한 인디", "categories": ["artists", "concerts"], "size": 10}` (`categories` 생략 시 전체 카테고리).
 - Response: `{"query": "...", "items": [RecommendedItem, ...], "degraded": false}`
-
----
-
-### 5. `POST /api/recommender/feedback` *(선택)*
-- Request: `{"target_type": "CONCERT", "target_id": 201, "metric_type": "DETAIL_VIEW", "metric_value": 1, "artist_id": null}`
-- Response: `202 Accepted` `{"ok": true}`
 
 ---
 

@@ -123,6 +123,10 @@ class ItemIndex:
     def projector(self) -> dict[str, np.ndarray] | None:
         return self._projector
 
+    @property
+    def text_matrix(self) -> np.ndarray:
+        return self._text_matrix
+
     def _build_npz_arrays(self) -> dict[str, np.ndarray]:
         arrays: dict[str, np.ndarray] = {
             "text_matrix": self._text_matrix,

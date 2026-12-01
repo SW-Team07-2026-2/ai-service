@@ -359,7 +359,7 @@ async def stream_conversation_events(
                 else "질문을 깊이 분석하고 있어요"
             )
 
-            if not setting.is_production:
+            if setting.is_chatbot_log_enabled:
                 logger.info(
                     f"[AI 라운드 {round_idx}/{constant.AGENT_REQUEST_LIMIT}] "
                     f"user={user_uuid}, model={MODEL_NAME}, thinking={constant.LLM_THINKING_LEVEL}"
@@ -428,7 +428,7 @@ async def stream_conversation_events(
                         },
                     )
 
-            if not setting.is_production:
+            if setting.is_chatbot_log_enabled:
                 if round_thoughts:
                     thought_text = "".join(round_thoughts).strip()
                     logger.info(f"[AI 깊은 생각 (라운드 {round_idx})]\n{thought_text}")
@@ -483,7 +483,7 @@ async def stream_conversation_events(
                     tool_status_payload["detail"] = call_detail
                 yield ("status", tool_status_payload)
 
-                if not setting.is_production:
+                if setting.is_chatbot_log_enabled:
                     logger.info(f"[AI 도구 호출] tool={tool_name}, args={tool_args}")
                 tool_specs.append((tool_name, tool_args, status_msg))
 
@@ -504,7 +504,7 @@ async def stream_conversation_events(
             for (tool_name, tool_args, status_msg), (tool_result, tool_elapsed) in zip(
                 tool_specs, tool_outcomes
             ):
-                if not setting.is_production:
+                if setting.is_chatbot_log_enabled:
                     result_preview = str(tool_result)
                     if len(result_preview) > 500:
                         result_preview = result_preview[:500] + "..."

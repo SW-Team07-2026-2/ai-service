@@ -169,7 +169,6 @@ def _setup_recommender_env(monkeypatch, tmp_path):
     monkeypatch.setattr(embedding, "get_client", lambda: fake_redis)
     monkeypatch.setattr(service, "get_item_index", lambda: demo_idx)
     monkeypatch.setattr(index, "_item_index", demo_idx)
-    monkeypatch.setattr(service.setting, "REC_ARTIFACT_DIR", str(tmp_path / "empty_artifacts"))
     monkeypatch.setattr(constant, "REC_AUTO_SYNC_ON_STARTUP", False)
     return fake_redis, demo_idx
 
@@ -477,6 +476,126 @@ async def test_backend_metrics_pull_updates_global_and_negative_fandom_trends_wi
     fan2_after_2 = await store.get_fandom_trends(2)
     assert glob_after_2.get("ARTIST:2") == glob_after_1.get("ARTIST:2")
     assert fan2_after_2.get("ARTIST:1") == fan2_after_1.get("ARTIST:1")
+
+
+async def test_recommendations_and_popular_pagination_full_traversal_no_duplicates(monkeypatch):
+    """추천·인기 피드 모두 50/100개 이상 아이템을 끝까지 중복 없이 페이지네이션(hasNext 정상 동작)"""
+    total_items = 65
+    t_dim = constant.REC_TEXT_EMBED_DIM
+    r_dim = constant.REC_EMBED_DIM
+
+    records = [
+        ItemRecord(
+            item_key=f"ARTIST:{i}",
+            target_type="ARTIST",
+            item_id=i,
+            artist_ids=[i],
+            artist_names=[f"밴드{i}"],
+            genres=["INDIE_ROCK"],
+            popularity_prior=float(total_items - i),
+            text_doc=f"아티스트 밴드{i}",
+            payload={"id": i, "name": f"밴드{i}", "genres": ["INDIE_ROCK"]},
+        )
+        for i in range(1, total_items + 1)
+    ]
+    text_vecs = np.stack([_unit(t_dim, i % t_dim) for i in range(total_items)])
+    rec_vecs = np.stack([_unit(r_dim, i % r_dim) for i in range(total_items)])
+
+    big_idx = index.ItemIndex()
+    big_idx.build(records, text_vecs, rec_vecs)
+    monkeypatch.setattr(service, "get_item_index", lambda: big_idx)
+    monkeypatch.setattr(index, "_item_index", big_idx)
+
+    # 1. 추천 피드 4페이지 순회 (20 + 20 + 20 + 5 = 65)
+    rec_ids: list[int] = []
+    expected_flags = [True, True, True, False]
+    expected_lens = [20, 20, 20, 5]
+    for p in range(4):
+        res = await service.get_recommendations(category="artists", user_uuid="u-page", page=p, size=20)
+        assert len(res.items) == expected_lens[p]
+        assert res.hasNext is expected_flags[p]
+        rec_ids.extend(it.item_id for it in res.items)
+    assert len(rec_ids) == total_items
+    assert len(set(rec_ids)) == total_items  # 페이지 간 중복 0건
+
+    # 2. 인기 피드 4페이지 순회 (20 + 20 + 20 + 5 = 65)
+    pop_ids: list[int] = []
+    for p in range(4):
+        res = await service.get_popular(category="artists", page=p, size=20)
+        assert len(res.items) == expected_lens[p]
+        assert res.hasNext is expected_flags[p]
+        pop_ids.extend(it.item_id for it in res.items)
+    assert len(pop_ids) == total_items
+    assert len(set(pop_ids)) == total_items  # 페이지 간 중복 0건
+
+
+def test_physical_album_doc_includes_full_track_metadata_and_admin_numpy_train(monkeypatch):
+    """피지컬 음반 문서에 트랙 tempo/emotions/styles/수록곡명이 포함되고, /admin/train이 Redis 스냅샷을 갱신"""
+    doc, genres, moods = embedding.build_physical_album_doc(
+        {"name": "실리카겔 CD", "artistName": "실리카겔", "format": "CD"},
+        {
+            "genres": ["PSYCHEDELIC", "INDIE_POP"],
+            "description": "정규 1집",
+            "tracks": [
+                {
+                    "title": "비경",
+                    "tempo": "MID",
+                    "moods": ["DREAMY", "INTENSE"],
+                    "emotions": ["LONGING", "EMPTINESS"],
+                    "styles": ["GUITAR_DRIVEN", "EXPERIMENTAL"],
+                }
+            ],
+        },
+    )
+    assert "MID" in doc
+    assert "그리움" in doc and "공허함" in doc
+    assert "기타" in doc and "실험적인" in doc
+    assert "비경" in doc
+    assert "PSYCHEDELIC" in genres and "DREAMY" in moods
+
+    monkeypatch.setattr(service.setting, "RECOMMENDER_ADMIN_SECRET", "train-secret")
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/recommender/admin/train?epochs=5",
+            headers={"X-Admin-Secret": "train-secret"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["index_version"] >= 1
+        assert body["num_items"] >= 2
+        assert "hit_rate_at_10" in body
+
+        # Redis 전용 reload-artifact도 200 정상 동작
+        reloaded = client.post(
+            "/api/recommender/admin/reload-artifact",
+            headers={"X-Admin-Secret": "train-secret"},
+        )
+        assert reloaded.status_code == 200
+        assert reloaded.json()["ok"] is True
+
+
+def test_recommender_blocks_with_503_when_index_not_ready_and_recovers(monkeypatch):
+    """필수 추천 데이터가 비어 있으면 503으로 차단하고, 인덱스가 채워지면 즉시 200으로 자동 회복"""
+    empty_idx = index.ItemIndex()
+    monkeypatch.setattr(service, "get_item_index", lambda: empty_idx)
+    monkeypatch.setattr(index, "_item_index", empty_idx)
+
+    with TestClient(app) as client:
+        res = client.get("/api/recommender/popular/artists")
+        assert res.status_code == 503
+
+        res_rec = client.get("/api/recommender/artists", headers={"X-User-Id": "u-503"})
+        assert res_rec.status_code == 503
+
+        # 데이터 복구 시뮬레이션 -> 즉시 200 정상 복귀
+        recovered_idx = _build_demo_index()
+        monkeypatch.setattr(service, "get_item_index", lambda: recovered_idx)
+        monkeypatch.setattr(index, "_item_index", recovered_idx)
+
+        ok_res = client.get("/api/recommender/popular/artists")
+        assert ok_res.status_code == 200
+        assert len(ok_res.json()["items"]) > 0
 
 
 

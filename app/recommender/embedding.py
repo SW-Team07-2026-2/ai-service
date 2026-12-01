@@ -15,6 +15,8 @@ __all__ = [
     "GENRE_KO_MAP",
     "MOOD_KO_MAP",
     "TEMPO_KO_MAP",
+    "EMOTION_KO_MAP",
+    "STYLE_KO_MAP",
     "l2_normalize",
     "embed_texts",
     "embed_query",
@@ -73,6 +75,37 @@ TEMPO_KO_MAP: dict[str, str] = {
     "VERY_FAST": "매우 빠른 질주감",
 }
 
+EMOTION_KO_MAP: dict[str, str] = {
+    "LONGING": "그리움 아련함 향수",
+    "EMPTINESS": "공허함 허전함 텅빈",
+    "SADNESS": "슬픔 우울 눈물 이별",
+    "LONELINESS": "외로움 고독 쓸쓸함",
+    "MELANCHOLY": "우울함 센치함 애수",
+    "NOSTALGIA": "추억 향수 회상",
+    "ANXIETY": "불안 긴장 초조",
+    "ANGER": "분노 격정 저항",
+    "JOY": "기쁨 행복 즐거움",
+    "HOPE": "희망 위로 응원 회복",
+    "PEACE": "평온 안정 휴식 힐링",
+    "ROMANCE": "설렘 사랑 로맨틱",
+    "EUPHORIA": "황홀함 해방감 벅참",
+}
+
+STYLE_KO_MAP: dict[str, str] = {
+    "GUITAR_DRIVEN": "기타 사운드 밴드 기타 중심",
+    "SYNTH_DRIVEN": "신스 사운드 신디사이저 일렉트로닉",
+    "EXPERIMENTAL": "실험적인 독창적인 사이키델릭",
+    "INSTRUMENTAL": "연주곡 인스트루멘탈",
+    "MINIMAL": "미니멀 절제된 단출한",
+    "ACOUSTIC": "어쿠스틱 통기타 생음",
+    "LO_FI": "로파이 빈티지 아날로그",
+    "AMBIENT": "앰비언트 공간감 잔향",
+    "ORCHESTRAL": "오케스트라 웅장한 스트링",
+    "RETRO": "레트로 복고 빈티지",
+    "VOCAL_DRIVEN": "보컬 중심 음색 가창력",
+    "BAND_SOUND": "라이브 밴드 합주",
+}
+
 
 def l2_normalize(vec: np.ndarray) -> np.ndarray:
     """1D 또는 2D 배열의 마지막 축 L2 정규화"""
@@ -125,7 +158,11 @@ def build_artist_doc(
             track_emotions: list[str] = []
             track_styles: list[str] = []
             track_tempos: list[str] = []
+            track_titles: list[str] = []
             for tr in alb.get("tracks") or []:
+                tr_title = str(tr.get("title") or "").strip()
+                if tr_title and tr_title not in track_titles:
+                    track_titles.append(tr_title)
                 track_moods.extend(tr.get("moods") or [])
                 track_emotions.extend(tr.get("emotions") or [])
                 track_styles.extend(tr.get("styles") or [])
@@ -143,12 +180,13 @@ def build_artist_doc(
                         _expand_tags(alb_genres, GENRE_KO_MAP),
                         _expand_tags(list(dict.fromkeys(track_moods)), MOOD_KO_MAP),
                         _expand_tags(list(dict.fromkeys(track_tempos)), TEMPO_KO_MAP),
-                        ", ".join(dict.fromkeys(track_emotions)),
-                        ", ".join(dict.fromkeys(track_styles)),
+                        _expand_tags(list(dict.fromkeys(track_emotions)), EMOTION_KO_MAP),
+                        _expand_tags(list(dict.fromkeys(track_styles)), STYLE_KO_MAP),
                     ],
                 )
             )
-            line = f"앨범 '{alb_title}' ({tag_str}) {alb_desc}".strip()
+            tracks_str = f"수록곡: {', '.join(track_titles[:6])}" if track_titles else ""
+            line = f"앨범 '{alb_title}' ({tag_str}) {tracks_str} {alb_desc}".strip()
             recent_lines.append(line)
             # 가장 최신 발매 앨범은 장르 전환 반영을 위해 1회 더 강조
             if idx == 0 and tag_str:
@@ -178,23 +216,41 @@ def build_physical_album_doc(
 
     genres: list[str] = []
     moods: list[str] = []
+    tempos: list[str] = []
+    emotions: list[str] = []
+    styles: list[str] = []
+    track_titles: list[str] = []
     extra = ""
     if album_detail:
         genres = list(album_detail.get("genres") or [])
         alb_desc = str(album_detail.get("description") or "").strip()
         for tr in album_detail.get("tracks") or []:
+            tr_title = str(tr.get("title") or "").strip()
+            if tr_title and tr_title not in track_titles:
+                track_titles.append(tr_title)
             moods.extend(tr.get("moods") or [])
+            emotions.extend(tr.get("emotions") or [])
+            styles.extend(tr.get("styles") or [])
+            if tr.get("tempo"):
+                tempos.append(str(tr["tempo"]))
             for tg in tr.get("genres") or []:
                 if tg not in genres:
                     genres.append(tg)
         extra = alb_desc
 
     unique_moods = list(dict.fromkeys(moods))
+    unique_tempos = list(dict.fromkeys(tempos))
+    unique_emotions = list(dict.fromkeys(emotions))
+    unique_styles = list(dict.fromkeys(styles))
     parts = [
         f"피지컬 음반({fmt}): {name}",
         f"아티스트: {artist_name}" if artist_name else "",
         f"장르: {_expand_tags(genres, GENRE_KO_MAP)}" if genres else "",
         f"분위기: {_expand_tags(unique_moods, MOOD_KO_MAP)}" if unique_moods else "",
+        f"템포: {_expand_tags(unique_tempos, TEMPO_KO_MAP)}" if unique_tempos else "",
+        f"감정: {_expand_tags(unique_emotions, EMOTION_KO_MAP)}" if unique_emotions else "",
+        f"스타일: {_expand_tags(unique_styles, STYLE_KO_MAP)}" if unique_styles else "",
+        f"수록곡: {', '.join(track_titles[:12])}" if track_titles else "",
         f"설명: {desc or extra}" if (desc or extra) else "",
     ]
     return "\n".join(p for p in parts if p).strip(), genres, unique_moods

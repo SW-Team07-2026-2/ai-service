@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 
-from app.config import setting
+from app.config import logger, setting
 from app.server.auth import get_user_uuid
 from . import service
 from .schemas import (
@@ -38,6 +38,22 @@ def _verify_admin(x_admin_secret: str = Header(default="")) -> None:
 
 
 AdminGuard = Depends(_verify_admin)
+
+
+async def _require_recommender_ready() -> None:
+    """필수 추천 데이터가 준비되지 않은 경우 로그를 남기고 503으로 요청 차단 (자동 복구 시 즉시 해제)"""
+    if not service.is_ready():
+        await service.ensure_latest_index(force=True)
+    if not service.is_ready():
+        err = service.get_last_sync_error() or "필수 카탈로그/임베딩 데이터 미준비"
+        logger.error(f"[Recommender 요청 차단(503)] {err}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="추천 서비스가 필수 데이터를 불러오지 못해 일시 중단되었습니다. 복구 후 자동으로 재개됩니다.",
+        )
+
+
+ReadyGuard = Depends(_require_recommender_ready)
 
 
 async def _optional_user_uuid(request: Request) -> str | None:
@@ -93,14 +109,30 @@ async def admin_remove_item(target_type: TargetType, item_id: int):
 
 @router.post("/admin/reload-artifact", dependencies=[AdminGuard])
 async def admin_reload_artifact():
-    """새로 학습된 아티팩트(.npz + metadata.json) 무중단 핫 리로드"""
+    """Redis 중앙 스냅샷을 강제로 즉시 핫 리로드"""
     loaded = await service.reload_artifact()
     if not loaded:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="로드할 학습 아티팩트가 없습니다.",
+            detail="Redis에 로드할 스냅샷이 없습니다.",
         )
     return {"ok": True, **service.get_status()}
+
+
+@router.post("/admin/train", dependencies=[AdminGuard])
+async def admin_train_recommender(
+    epochs: int = Query(default=20, ge=1, le=100),
+    lr: float = Query(default=0.05, gt=0.0, le=1.0),
+    alpha: float = Query(default=0.55, ge=0.0, le=1.0),
+):
+    """서버 내부 NumPy BPR 자체 학습 실행 및 Redis 스냅샷 자동 갱신·전파"""
+    result = await service.train_recommender_index(epochs=epochs, lr=lr, alpha=alpha)
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="학습할 추천 인덱스가 준비되지 않았습니다.",
+        )
+    return result
 
 
 @router.post("/admin/flush-writeback", dependencies=[AdminGuard])
@@ -170,7 +202,7 @@ def _extract_v2_filters(
 V2Filters = Annotated[dict, Depends(_extract_v2_filters)]
 
 
-@router.get("/popular/{tab}", response_model=RecommendationPage)
+@router.get("/popular/{tab}", response_model=RecommendationPage, dependencies=[ReadyGuard])
 async def get_popular_items(
     tab: RecommendCategory,
     filters: V2Filters,
@@ -181,7 +213,7 @@ async def get_popular_items(
     return await service.get_popular(category=tab, page=page, size=size, filters=filters)
 
 
-@router.get("/similar/{target_type}/{item_id}", response_model=RecommendationPage)
+@router.get("/similar/{target_type}/{item_id}", response_model=RecommendationPage, dependencies=[ReadyGuard])
 async def get_similar_items(
     target_type: TargetType,
     item_id: int,
@@ -197,7 +229,7 @@ async def get_similar_items(
     )
 
 
-@router.get("/onboarding/similar")
+@router.get("/onboarding/similar", dependencies=[ReadyGuard])
 async def get_onboarding_similar(
     artistId: int | None = Query(default=None),
     exclude: str = Query(default=""),
@@ -217,7 +249,7 @@ async def get_onboarding_similar(
     return {"items": items}
 
 
-@router.post("/semantic-search", response_model=SemanticSearchResponse)
+@router.post("/semantic-search", response_model=SemanticSearchResponse, dependencies=[ReadyGuard])
 async def semantic_search(
     payload: SemanticSearchRequest,
     user_uuid: OptionalUserUUID,
@@ -231,14 +263,14 @@ async def semantic_search(
     )
 
 
-@router.post("/feedback", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/feedback", status_code=status.HTTP_202_ACCEPTED, dependencies=[ReadyGuard])
 async def submit_feedback(payload: FeedbackRequest, user_uuid: UserUUID):
     """실시간 행동/관심없음 피드백 반영 (로그인 필요)"""
     await service.apply_feedback(user_uuid=user_uuid, feedback=payload)
     return {"ok": True}
 
 
-@router.get("/{tab}", response_model=RecommendationPage)
+@router.get("/{tab}", response_model=RecommendationPage, dependencies=[ReadyGuard])
 async def get_recommended_items(
     tab: RecommendCategory,
     user_uuid: UserUUID,

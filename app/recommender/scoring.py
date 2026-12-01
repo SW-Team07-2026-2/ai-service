@@ -311,7 +311,7 @@ def score_personalized_candidates(
                 if rec.item_key not in disliked:
                     candidate_keys.add(rec.item_key)
 
-        # 3. 팬덤 실시간 트렌드 + 글로벌 급상승 + 신규 발매 보강
+        # 3. 팬덤 실시간 트렌드 + 글로벌 급상승 + 전체 활성 아이템 보강 (무한 스크롤 페이지네이션 지원)
         for key in list(fandom_trends.keys())[:15] + list(global_trends.keys())[:15]:
             rec = idx.get_item_meta(key)
             if rec and rec.is_active and rec.target_type == target_type and key not in disliked:
@@ -319,8 +319,7 @@ def score_personalized_candidates(
 
         for rec in idx.all_records:
             if rec.is_active and rec.target_type == target_type and rec.item_key not in disliked:
-                if is_fresh(rec.released_at, now_ts) or len(candidate_keys) < constant.REC_CANDIDATE_POOL_SIZE:
-                    candidate_keys.add(rec.item_key)
+                candidate_keys.add(rec.item_key)
 
     if not candidate_keys:
         return []
@@ -413,16 +412,17 @@ def score_personalized_candidates(
         )
 
     scored.sort(key=lambda x: x["score"], reverse=True)
-    return scored[: constant.REC_CANDIDATE_POOL_SIZE]
+    return scored
 
 
 def inject_global_hot_slots(
-    page_items: list[dict[str, Any]],
+    ordered_pool: list[dict[str, Any]],
     pool: list[dict[str, Any]],
     *,
+    page_size: int = 20,
     slots: tuple[int, ...] = (4, 11),
 ) -> list[dict[str, Any]]:
-    """글로벌 급상승 전용 슬롯 1~2칸 보장 (음수 팬덤 페널티가 큰 아이템은 제외)"""
+    """첫 페이지(page_size) 내 글로벌 급상승 전용 슬롯 1~2칸 보장 (중복·누락 없이 위치 이동)"""
     hot_candidates = [
         x
         for x in pool
@@ -430,23 +430,46 @@ def inject_global_hot_slots(
     ]
     hot_candidates.sort(key=lambda x: x.get("global_hot", 0.0), reverse=True)
     if not hot_candidates:
-        return page_items
+        return ordered_pool
 
-    result = list(page_items)
-    existing_keys = {x["item_key"] for x in result}
+    result = list(ordered_pool)
+    first_page_keys = {x["item_key"] for x in result[:page_size]}
     for slot_idx in slots:
-        if slot_idx >= len(result):
+        if slot_idx >= len(result) or slot_idx >= page_size:
             break
-        pick = next((h for h in hot_candidates if h["item_key"] not in existing_keys), None)
+        pick = next((h for h in hot_candidates if h["item_key"] not in first_page_keys), None)
         if pick is None:
             break
+        pick_key = pick["item_key"]
+        existing_idx = next(
+            (i for i, item in enumerate(result) if item["item_key"] == pick_key),
+            None,
+        )
+        if existing_idx is not None:
+            result.pop(existing_idx)
         entry = dict(pick)
         entry["reason_type"] = "GLOBAL_HOT"
         entry["reason_text"] = "지금 INDIG에서 급상승 중인 인기 항목"
         result.insert(slot_idx, entry)
-        existing_keys.add(entry["item_key"])
-        result.pop()
+        first_page_keys = {x["item_key"] for x in result[:page_size]}
     return result
+
+
+def build_ordered_refresh_pool(
+    pool: list[dict[str, Any]],
+    *,
+    sticky_keys: set[str],
+    page_size: int = 20,
+) -> list[dict[str, Any]]:
+    """F5 새로고침 시 Sticky 아이템은 유지하고 전체 풀을 일관된 순서로 정렬 (페이지 간 중복 방지)"""
+    sticky = [x for x in pool if x["item_key"] in sticky_keys]
+    others = [x for x in pool if x["item_key"] not in sticky_keys]
+
+    jittered = [(x["score"] + random.uniform(-0.04, 0.04), x) for x in others]
+    jittered.sort(key=lambda pair: pair[0], reverse=True)
+    merged = sticky + [x for _, x in jittered]
+    capped = apply_diversity_cap(merged, sticky_keys=sticky_keys, limit=len(merged))
+    return inject_global_hot_slots(capped, pool, page_size=page_size)
 
 
 def sample_refresh_page(
@@ -455,15 +478,8 @@ def sample_refresh_page(
     sticky_keys: set[str],
     size: int,
 ) -> list[dict[str, Any]]:
-    """F5 새로고침 시 Sticky 아이템은 유지하고 나머지는 가벼운 탐색 노이즈 샘플링"""
-    sticky = [x for x in pool if x["item_key"] in sticky_keys]
-    others = [x for x in pool if x["item_key"] not in sticky_keys]
-
-    jittered = [(x["score"] + random.uniform(-0.04, 0.04), x) for x in others]
-    jittered.sort(key=lambda pair: pair[0], reverse=True)
-    merged = sticky + [x for _, x in jittered]
-    capped = apply_diversity_cap(merged, sticky_keys=sticky_keys, limit=size)
-    return inject_global_hot_slots(capped, pool)
+    """F5 새로고침 시 첫 페이지(size)만 반환하는 호환 래퍼"""
+    return build_ordered_refresh_pool(pool, sticky_keys=sticky_keys, page_size=size)[:size]
 
 
 def keyword_fallback_search(

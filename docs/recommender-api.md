@@ -28,7 +28,8 @@
 | **`POST`** | `/api/recommender/admin/sync` | 전체 카탈로그·공연 즉시 증분 재동기화 |
 | **`POST`** | `/api/recommender/admin/items/{target_type}/{item_id}/upsert` | Studio에서 아이템 등록·수정 승인 직후 단건 즉시 반영 |
 | **`DELETE`** | `/api/recommender/admin/items/{target_type}/{item_id}` | Studio에서 아이템 삭제·비공개 직후 인덱스에서 즉시 제거 |
-| **`POST`** | `/api/recommender/admin/reload-artifact` | 신규 학습 아티팩트(`.npz`, `metadata.json`) 무중단 리로드 |
+| **`POST`** | `/api/recommender/admin/train` | 서버 내부 NumPy BPR 자체 학습 실행 및 Redis 스냅샷 자동 갱신·전파 (`?epochs=20&lr=0.05&alpha=0.55`) |
+| **`POST`** | `/api/recommender/admin/reload-artifact` | Redis 중앙 스냅샷 강제 무중단 핫 리로드 |
 | **`POST`** | `/api/recommender/admin/flush-writeback` | Redis dirty 유저 취향 벡터 즉시 백엔드 DB 백업 |
 | **`POST`** | `/api/recommender/admin/cache/clear` | 전 카테고리 인기 목록 캐시 즉시 초기화 |
 

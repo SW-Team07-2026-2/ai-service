@@ -24,11 +24,11 @@ from .schemas import (
 )
 from .scoring import (
     apply_diversity_cap,
+    build_ordered_refresh_pool,
     has_active_filters,
     is_fresh,
     keyword_fallback_search,
     matches_filters,
-    sample_refresh_page,
     score_personalized_candidates,
     to_recommended_item,
     top_positive_artists,
@@ -44,6 +44,7 @@ from .taste import (
     load_user_vector,
     resolve_metric_weight,
 )
+from .trainer import train_numpy_bpr
 
 __all__ = [
     "startup",
@@ -60,6 +61,7 @@ __all__ = [
     "upsert_item_from_backend",
     "remove_item_from_index",
     "reload_artifact",
+    "train_recommender_index",
     "clear_popular_cache",
     "flush_dirty_user_embeddings",
     "matches_filters",
@@ -75,11 +77,21 @@ __all__ = [
 _scheduler_tasks: list[asyncio.Task] = []
 _last_synced_at: float | None = None
 _last_writeback_at: float | None = None
+_last_sync_error: str | None = None
 _last_version_check_at: float = 0.0
 _VERSION_CHECK_INTERVAL_SECONDS: float = 5.0
 
 # 백엔드 /ingest/members/{userId}/metrics 주기적 재동기화 간격 (초)
 METRICS_REFRESH_INTERVAL_SECONDS: float = 300.0
+
+
+def is_ready() -> bool:
+    """추천 인덱스가 필수 데이터를 정상 보유하고 서빙 가능한 상태인지 여부"""
+    return get_item_index().is_ready
+
+
+def get_last_sync_error() -> str | None:
+    return _last_sync_error
 
 
 async def ensure_latest_index(*, force: bool = False) -> None:
@@ -116,27 +128,51 @@ async def _writeback_loop() -> None:
 
 
 async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
-    """기동 직후(아티팩트 부재 시) 및 주기적으로 카탈로그 자동 동기화"""
-    if run_immediately:
-        try:
-            await sync_catalog_items()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.warning(f"[Recommender 초기 카탈로그 동기화 실패]: {e}")
+    """기동 직후 및 주기적 카탈로그 동기화 — 필수 데이터 미준비 시 짧은 주기로 자동 복구"""
+    global _last_sync_error
+    first_run = run_immediately
 
     while True:
-        await asyncio.sleep(constant.REC_CATALOG_SYNC_INTERVAL_SECONDS)
+        if not first_run:
+            interval = (
+                constant.REC_CATALOG_SYNC_INTERVAL_SECONDS
+                if get_item_index().is_ready
+                else constant.REC_RECOVERY_RETRY_INTERVAL_SECONDS
+            )
+            await asyncio.sleep(interval)
+        first_run = False
+
+        was_ready = get_item_index().is_ready
         try:
-            await sync_catalog_items()
+            count = await sync_catalog_items()
+            if count > 0:
+                _last_sync_error = None
+                if not was_ready:
+                    logger.info(
+                        f"[Recommender 자동 복구 완료] 총 {count}건 동기화 완료 — 추천 API 정상 재개"
+                    )
+            else:
+                _last_sync_error = "백엔드에서 수집된 카탈로그 데이터가 0건입니다."
+                if not get_item_index().is_ready:
+                    logger.error(
+                        f"[Recommender 서비스 중단] {_last_sync_error} "
+                        f"({constant.REC_RECOVERY_RETRY_INTERVAL_SECONDS}초 후 자동 복구 재시도)"
+                    )
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"[Recommender 주기 카탈로그 동기화 오류]: {e}")
+            _last_sync_error = str(e)
+            if not get_item_index().is_ready:
+                logger.error(
+                    f"[Recommender 서비스 중단] 필수 데이터(카탈로그/임베딩) 수집 실패 — "
+                    f"{constant.REC_RECOVERY_RETRY_INTERVAL_SECONDS}초 후 자동 복구 재시도: {e}"
+                )
+            else:
+                logger.warning(f"[Recommender 주기 카탈로그 동기화 오류 (기존 인덱스 유지)]: {e}")
 
 
 async def startup() -> None:
-    """서버 시작 시 Redis 중앙 스냅샷(1순위) -> 디스크 아티팩트(2순위) 로드 후 루프 시작"""
+    """서버 시작 시 Redis 중앙 스냅샷 로드 후 백그라운드 루프 시작 (100% Redis 전용)"""
     idx = get_item_index()
     loaded = False
 
@@ -145,15 +181,10 @@ async def startup() -> None:
         ver, b64 = snap
         loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
 
-    if not loaded:
-        loaded = idx.load(setting.REC_ARTIFACT_DIR)
-
     if loaded:
-        logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version})")
+        logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version}, storage=redis)")
     else:
-        logger.info(
-            f"Recommender 스냅샷/아티팩트 없음 ({setting.REC_ARTIFACT_DIR}) — 백그라운드 초기 동기화 대기"
-        )
+        logger.info("Recommender Redis 스냅샷 없음 — 백그라운드 초기 동기화 대기")
 
     if not _scheduler_tasks:
         _scheduler_tasks.append(asyncio.create_task(_writeback_loop()))
@@ -192,6 +223,7 @@ def get_status() -> dict[str, Any]:
         "item_count": idx.item_count,
         "index_version": idx.version,
         "ingest_configured": ingest_client.is_ingest_configured(),
+        "last_sync_error": _last_sync_error,
     }
 
 
@@ -204,7 +236,7 @@ def get_admin_status() -> dict[str, Any]:
     return {
         **get_status(),
         "counts_by_type": by_type,
-        "artifact_dir": setting.REC_ARTIFACT_DIR,
+        "storage": "redis",
         "scheduler_running": any(not t.done() for t in _scheduler_tasks),
         "last_synced_at": to_kst(_last_synced_at).isoformat(timespec="seconds") if _last_synced_at else None,
         "last_writeback_at": to_kst(_last_writeback_at).isoformat(timespec="seconds") if _last_writeback_at else None,
@@ -220,9 +252,12 @@ async def get_recommendations(
     filters: dict[str, Any] | None = None,
 ) -> RecommendationPage:
     """개인화 전체 추천 (멀티 Pod 버전 동기화 + v2 칩 필터 + F5 캐싱 + 리랭킹)"""
+    started_at = time.perf_counter()
     await ensure_latest_index()
     idx = get_item_index()
     if not idx.is_ready:
+        if setting.is_recommend_log_enabled:
+            logger.info(f"[추천 요청] user={user_uuid}, tab={category}, index_ready=False (degraded)")
         return RecommendationPage(items=[], page=page, size=size, hasNext=False, degraded=True)
 
     state = await load_or_init_user_taste(
@@ -232,6 +267,7 @@ async def get_recommendations(
     has_filters = has_active_filters(filters)
 
     pool = None if has_filters else await store.get_cached_candidates(user_uuid, category)
+    freshly_scored = False
     if pool is None:
         lock_acquired = (
             False if has_filters else await store.acquire_candidate_lock(user_uuid, category)
@@ -263,21 +299,29 @@ async def get_recommendations(
                     global_trends,
                     filters,
                 )
-                if not has_filters:
-                    await store.cache_candidates(user_uuid, category, pool)
+                freshly_scored = True
             finally:
                 if lock_acquired:
                     await store.release_candidate_lock(user_uuid, category)
 
     if page == 0:
-        selected = sample_refresh_page(pool, sticky_keys=sticky_keys, size=size)
-        has_next = len(pool) > size
+        ordered_pool = build_ordered_refresh_pool(pool, sticky_keys=sticky_keys, page_size=size)
+        if not has_filters:
+            await store.cache_candidates(user_uuid, category, ordered_pool)
+        selected = ordered_pool[:size]
+        has_next = len(ordered_pool) > size
     else:
+        ordered_pool = (
+            apply_diversity_cap(pool, sticky_keys=sticky_keys, limit=len(pool))
+            if (freshly_scored or has_filters)
+            else pool
+        )
+        if freshly_scored and not has_filters:
+            await store.cache_candidates(user_uuid, category, ordered_pool)
         start = page * size
         end = start + size
-        capped = apply_diversity_cap(pool, sticky_keys=sticky_keys, limit=end)
-        selected = capped[start:end]
-        has_next = len(capped) > end
+        selected = ordered_pool[start:end]
+        has_next = len(ordered_pool) > end
 
     # 노출 피로도 및 Freshness 확인 기록 업데이트 (Redis)
     if selected:
@@ -291,6 +335,19 @@ async def get_recommendations(
                 seen_fresh_set.add(k)
         state.seen_fresh_items = list(seen_fresh_set)[-200:]
         await store.save_user_taste(user_uuid, state, mark_dirty=False)
+
+    if setting.is_recommend_log_enabled:
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        active_filters = {k: v for k, v in (filters or {}).items() if v is not None and v != [] and v != ""}
+        top_preview = [
+            f"{e['item_key']}({e['score']:.3f},{e['reason_type']})" for e in selected[:3]
+        ]
+        logger.info(
+            f"[추천 응답] user={user_uuid}, tab={category}, page={page}, size={size}, "
+            f"cache={'miss' if freshly_scored else 'hit'}, mode={'refresh' if page == 0 else 'paginate'}, "
+            f"pool={len(ordered_pool)}, returned={len(selected)}, hasNext={has_next}, "
+            f"filters={active_filters or '{}'}, top3={top_preview}, elapsed={elapsed_ms:.1f}ms"
+        )
 
     return RecommendationPage(
         items=[to_recommended_item(e) for e in selected],
@@ -309,6 +366,7 @@ async def get_popular(
     filters: dict[str, Any] | None = None,
 ) -> RecommendationPage:
     """비로그인 공개 전체 인기 목록 (멀티 Pod 버전 동기화 + v2 칩 필터 + 실시간 트렌드)"""
+    started_at = time.perf_counter()
     await ensure_latest_index()
     idx = get_item_index()
     if not idx.is_ready:
@@ -316,6 +374,7 @@ async def get_popular(
 
     has_filters = has_active_filters(filters)
     cached = None if has_filters else await store.get_cached_popular(category)
+    cache_hit = cached is not None
     if cached is None:
         target_type: TargetType = CATEGORY_TO_TARGET_TYPE[category]  # type: ignore[assignment]
         global_trends = await store.get_global_trends(category, top_k=100)
@@ -347,17 +406,29 @@ async def get_popular(
                 }
             )
         scored.sort(key=lambda x: x["score"], reverse=True)
-        cached = apply_diversity_cap(scored, sticky_keys=set(), limit=100)
+        cached = apply_diversity_cap(scored, sticky_keys=set(), limit=len(scored))
         if not has_filters:
             await store.cache_popular(category, cached)
 
     start = page * size
     end = start + size
+    page_slice = cached[start:end]
+    has_next = len(cached) > end
+    if setting.is_recommend_log_enabled:
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        active_filters = {k: v for k, v in (filters or {}).items() if v is not None and v != [] and v != ""}
+        top_preview = [f"{e['item_key']}({e['score']:.3f})" for e in page_slice[:3]]
+        logger.info(
+            f"[인기 응답] tab={category}, page={page}, size={size}, "
+            f"cache={'hit' if cache_hit else 'miss'}, pool={len(cached)}, "
+            f"returned={len(page_slice)}, hasNext={has_next}, "
+            f"filters={active_filters or '{}'}, top3={top_preview}, elapsed={elapsed_ms:.1f}ms"
+        )
     return RecommendationPage(
-        items=[to_recommended_item(e) for e in cached[start:end]],
+        items=[to_recommended_item(e) for e in page_slice],
         page=page,
         size=size,
-        hasNext=len(cached) > end,
+        hasNext=has_next,
         degraded=False,
     )
 
@@ -452,8 +523,15 @@ async def get_similar_items(
         )
 
     scored.sort(key=lambda x: x["score"], reverse=True)
+    result_slice = scored[:size]
+    if setting.is_recommend_log_enabled:
+        top_preview = [f"{e['item_key']}({e['score']:.3f})" for e in result_slice[:3]]
+        logger.info(
+            f"[유사 추천 응답] anchor={anchor_key}, user={user_uuid or 'guest'}, "
+            f"personalized={user_vec is not None}, returned={len(result_slice)}, top3={top_preview}"
+        )
     return RecommendationPage(
-        items=[to_recommended_item(e) for e in scored[:size]],
+        items=[to_recommended_item(e) for e in result_slice],
         page=0,
         size=size,
         hasNext=False,
@@ -607,10 +685,11 @@ async def apply_feedback(user_uuid: str, feedback: FeedbackRequest) -> None:
 
 async def sync_catalog_items() -> int:
     """백엔드 공개 카탈로그/공연 API에서 아이템 전체 동기화"""
-    global _last_synced_at
+    global _last_synced_at, _last_sync_error
     count = await sync_catalog_to_index(save_artifact=True)
     if count > 0:
         _last_synced_at = time.time()
+        _last_sync_error = None
         await clear_popular_cache()
     return count
 
@@ -639,15 +718,64 @@ async def remove_item_from_index(target_type: TargetType, item_id: int) -> bool:
 
 
 async def reload_artifact() -> bool:
-    """디스크에 배포된 최신 학습 아티팩트(.npz + metadata.json) 무중단 핫 리로드 및 Redis 전파"""
+    """Redis 중앙 스냅샷을 강제로 즉시 핫 리로드"""
     idx = get_item_index()
-    loaded = await asyncio.to_thread(idx.load, setting.REC_ARTIFACT_DIR)
+    snap = await store.load_index_snapshot()
+    if snap is None:
+        return False
+    ver, b64 = snap
+    loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
     if loaded:
-        new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
-        if new_ver > 0:
-            idx.set_version(new_ver)
         await clear_popular_cache()
     return loaded
+
+
+async def train_recommender_index(
+    *,
+    epochs: int = 20,
+    lr: float = 0.05,
+    alpha: float = 0.55,
+) -> dict[str, Any]:
+    """서버 내부 NumPy BPR 자체 학습 실행 -> 인덱스 교체 -> Redis 중앙 스냅샷 전파"""
+    started_at = time.perf_counter()
+    await ensure_latest_index()
+    idx = get_item_index()
+    if not idx.is_ready or idx.item_count < 2:
+        return {"ok": False, "reason": "INDEX_NOT_READY", "num_items": idx.item_count}
+
+    records = idx.all_records
+    text_mat = idx.text_matrix.copy()
+    new_rec_mat, summary = await asyncio.to_thread(
+        train_numpy_bpr,
+        records,
+        text_mat,
+        projector=idx.projector,
+        epochs=epochs,
+        lr=lr,
+        alpha=alpha,
+    )
+
+    idx.build(records, text_mat, new_rec_mat, projector=idx.projector)
+    new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
+    if new_ver > 0:
+        idx.set_version(new_ver)
+    await clear_popular_cache()
+
+    elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 1)
+    result = {
+        "ok": True,
+        "index_version": idx.version,
+        "elapsed_ms": elapsed_ms,
+        **summary,
+    }
+    if setting.is_recommend_log_enabled:
+        logger.info(f"[추천 자체 학습 완료] {result}")
+    else:
+        logger.info(
+            f"[추천 자체 학습 완료] items={idx.item_count}, v{idx.version}, "
+            f"loss={summary['final_loss']}, HR@10={summary['hit_rate_at_10']}, elapsed={elapsed_ms}ms"
+        )
+    return result
 
 
 async def clear_popular_cache() -> None:

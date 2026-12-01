@@ -38,7 +38,13 @@ def _backend_headers() -> dict[str, str]:
     return headers
 
 
-async def _fetch_paginated(path: str, *, page_size: int = 50, max_pages: int = 20) -> list[dict[str, Any]]:
+async def _fetch_paginated(
+    path: str,
+    *,
+    page_size: int = 50,
+    max_pages: int = 20,
+    extra_params: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """v2 PageResult({items, page, size, hasNext}) 엔드포인트 전체 순회"""
     base = setting.BACKEND_URL.rstrip("/")
     client = get_backend_client()
@@ -46,9 +52,12 @@ async def _fetch_paginated(path: str, *, page_size: int = 50, max_pages: int = 2
     collected: list[dict[str, Any]] = []
 
     for page in range(max_pages):
+        params: dict[str, Any] = {"page": page, "size": page_size}
+        if extra_params:
+            params.update(extra_params)
         res = await client.get(
             f"{base}{path}",
-            params={"page": page, "size": page_size},
+            params=params,
             headers=headers,
             timeout=constant.BACKEND_HTTP_TIMEOUT_SECONDS,
         )
@@ -85,14 +94,53 @@ async def _fetch_detail(path: str) -> dict[str, Any] | None:
     return None
 
 
+_ARTIST_GENDERS: tuple[str, ...] = ("MALE", "FEMALE", "MIXED")
+_ARTIST_COMPOSITIONS: tuple[str, ...] = ("SOLO", "GROUP")
+
+
+async def _fetch_artist_attribute_maps() -> tuple[dict[int, str], dict[int, str]]:
+    """v2 ArtistItem DTO에 gender/composition이 없으므로 필터 쿼리로 각 아티스트의 속성을 수집"""
+    gender_results, comp_results = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _fetch_paginated("/api/catalog/artists", extra_params={"gender": g})
+                for g in _ARTIST_GENDERS
+            )
+        ),
+        asyncio.gather(
+            *(
+                _fetch_paginated("/api/catalog/artists", extra_params={"composition": c})
+                for c in _ARTIST_COMPOSITIONS
+            )
+        ),
+    )
+
+    gender_map: dict[int, str] = {}
+    for g, items in zip(_ARTIST_GENDERS, gender_results):
+        for item in items:
+            aid = item.get("id")
+            if aid is not None:
+                gender_map[int(aid)] = g
+
+    comp_map: dict[int, str] = {}
+    for c, items in zip(_ARTIST_COMPOSITIONS, comp_results):
+        for item in items:
+            aid = item.get("id")
+            if aid is not None:
+                comp_map[int(aid)] = c
+
+    return gender_map, comp_map
+
+
 async def fetch_all_catalog_records() -> list[ItemRecord]:
     """백엔드 공개 API에서 4개 카테고리(아티스트·피지컬·굿즈·공연) 메타데이터 수집"""
-    artists, albums, physicals, goods, concerts = await asyncio.gather(
+    artists, albums, physicals, goods, concerts, (artist_gender_map, artist_comp_map) = await asyncio.gather(
         _fetch_paginated("/api/catalog/artists"),
         _fetch_paginated("/api/catalog/albums"),
         _fetch_paginated("/api/catalog/physical-albums"),
         _fetch_paginated("/api/catalog/goods"),
         _fetch_paginated("/api/concerts"),
+        _fetch_artist_attribute_maps(),
     )
 
     # 앨범 상세(트랙별 tempo/moods/emotions/styles 포함) 병렬 조회
@@ -129,6 +177,13 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
         aid = int(merged["id"])
         genres = [str(g) for g in (merged.get("genres") or [])]
         artist_genres_map[aid] = genres
+        art_payload = dict(art)
+        gender = merged.get("gender") or artist_gender_map.get(aid)
+        composition = merged.get("composition") or artist_comp_map.get(aid)
+        if gender:
+            art_payload["gender"] = str(gender).upper()
+        if composition:
+            art_payload["composition"] = str(composition).upper()
         doc, moods = build_artist_doc(merged, albums_by_artist.get(aid))
         records.append(
             ItemRecord(
@@ -142,7 +197,7 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
                 is_active=True,
                 popularity_prior=float(merged.get("followerCount") or 0.0),
                 text_doc=doc,
-                payload=art,
+                payload=art_payload,
             )
         )
 
@@ -215,6 +270,12 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
             )
         )
 
+    if setting.is_recommend_log_enabled:
+        logger.info(
+            f"[추천 동기화 수집] artists={len(artists)}(gender={len(artist_gender_map)}, comp={len(artist_comp_map)}), "
+            f"albums={len(albums)}, physical={len(physicals)}, goods={len(goods)}, concerts={len(concerts)}"
+        )
+
     return records
 
 
@@ -275,7 +336,6 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
 
     idx.build(records, final_text, final_rec, projector=idx.projector)
     if save_artifact:
-        idx.save(setting.REC_ARTIFACT_DIR)
         new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
         if new_ver > 0:
             idx.set_version(new_ver)
@@ -284,6 +344,44 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
         f"[카탈로그 증분 동기화 완료] 총 {len(records)}건 (신규/변경 임베딩 {len(to_embed_indices)}건, 재사용 {len(reused_text)}건, v{idx.version})"
     )
     return len(records)
+
+
+async def _fetch_single_artist_attributes(artist_id: int) -> tuple[str | None, str | None]:
+    """단건 아티스트 upsert 시 gender · composition 속성 조회 (ids 필터 활용)"""
+    gender_results, comp_results = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _fetch_paginated(
+                    "/api/catalog/artists",
+                    page_size=5,
+                    max_pages=1,
+                    extra_params={"ids": str(artist_id), "gender": g},
+                )
+                for g in _ARTIST_GENDERS
+            )
+        ),
+        asyncio.gather(
+            *(
+                _fetch_paginated(
+                    "/api/catalog/artists",
+                    page_size=5,
+                    max_pages=1,
+                    extra_params={"ids": str(artist_id), "composition": c},
+                )
+                for c in _ARTIST_COMPOSITIONS
+            )
+        ),
+    )
+
+    found_gender = next(
+        (g for g, items in zip(_ARTIST_GENDERS, gender_results) if any(it.get("id") == artist_id for it in items)),
+        None,
+    )
+    found_comp = next(
+        (c for c, items in zip(_ARTIST_COMPOSITIONS, comp_results) if any(it.get("id") == artist_id for it in items)),
+        None,
+    )
+    return found_gender, found_comp
 
 
 async def upsert_single_item_from_backend(
@@ -301,6 +399,27 @@ async def upsert_single_item_from_backend(
             return None
         genres = [str(g) for g in (detail.get("genres") or [])]
         doc, moods = build_artist_doc(detail, detail.get("albums"))
+        existing = get_item_index().get_item_meta(f"ARTIST:{item_id}")
+        existing_payload = existing.payload if existing else {}
+        gender = detail.get("gender")
+        composition = detail.get("composition")
+        if not gender or not composition:
+            fetched_g, fetched_c = await _fetch_single_artist_attributes(item_id)
+            gender = gender or fetched_g or existing_payload.get("gender")
+            composition = composition or fetched_c or existing_payload.get("composition")
+
+        art_payload: dict[str, Any] = {
+            "id": item_id,
+            "name": detail.get("name"),
+            "genres": genres,
+            "debutYear": detail.get("debutYear"),
+            "profileUrl": detail.get("profileUrl"),
+        }
+        if gender:
+            art_payload["gender"] = str(gender).upper()
+        if composition:
+            art_payload["composition"] = str(composition).upper()
+
         record = ItemRecord(
             item_key=f"ARTIST:{item_id}",
             target_type="ARTIST",
@@ -312,13 +431,7 @@ async def upsert_single_item_from_backend(
             is_active=True,
             popularity_prior=float(detail.get("followerCount") or 0.0),
             text_doc=doc,
-            payload={
-                "id": item_id,
-                "name": detail.get("name"),
-                "genres": genres,
-                "debutYear": detail.get("debutYear"),
-                "profileUrl": detail.get("profileUrl"),
-            },
+            payload=art_payload,
         )
 
     elif target_type in ("PHYSICAL_ALBUM", "GOODS"):
@@ -381,7 +494,6 @@ async def upsert_single_item_from_backend(
     idx = get_item_index()
     idx.upsert_item(record, text_vecs[0])
     if save_artifact:
-        idx.save(setting.REC_ARTIFACT_DIR)
         new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
         if new_ver > 0:
             idx.set_version(new_ver)

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
 
     # 서버
     ENVIRONMENT: str
+    LOG_MODE: str = ""  # dev 전용 로그 필터: ""(기본) | "chatbot" | "recommend" (prod에서는 무시)
     REDIS_URL: str
     CORS_ORIGINS: str
     BACKEND_URL: str
@@ -36,7 +37,6 @@ class Settings(BaseSettings):
     INGEST_MEMBER_KEY_ID: str = ""
     INGEST_MEMBER_SECRET: str = ""
     RECOMMENDER_ADMIN_SECRET: str = ""
-    REC_ARTIFACT_DIR: str = "/tmp/indig_recommender"
 
     #=====================================================
 
@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return "pro" in self.ENVIRONMENT
+
+    @property
+    def is_chatbot_log_enabled(self) -> bool:
+        return (not self.is_production) and self.LOG_MODE.strip().lower() == "chatbot"
+
+    @property
+    def is_recommend_log_enabled(self) -> bool:
+        return (not self.is_production) and self.LOG_MODE.strip().lower() == "recommend"
 
 
 setting = Settings()
@@ -124,6 +132,7 @@ class Constants:
     REC_USER_TASTE_TTL: int = 60 * 60 * 24  # 유저 취향 Redis 캐시 TTL (24시간)
     REC_WRITEBACK_INTERVAL_SECONDS: int = 60 * 15  # Write-Back DB 백업 주기 (15분)
     REC_CATALOG_SYNC_INTERVAL_SECONDS: int = 60 * 60  # 카탈로그 자동 재동기화 주기 (1시간)
+    REC_RECOVERY_RETRY_INTERVAL_SECONDS: int = 30  # 필수 데이터 미준비 시 자동 복구 재시도 주기 (30초)
     REC_AUTO_SYNC_ON_STARTUP: bool = True  # 기동 시 아티팩트 없으면 자동 동기화
     REC_MAX_ARTIST_PER_PAGE: int = 2  # 화면 내 같은 아티스트 최대 노출 수 (Diversity Cap)
     REC_MAX_STICKY_ARTIST_PER_PAGE: int = 3  # 반복 진입(Sticky) 아티스트 허용 상한

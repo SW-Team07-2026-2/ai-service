@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from app.config import constant, logger
+from app.config import constant, logger, setting
 from . import ingest_client, store
 from .embedding import l2_normalize
 from .index import ItemIndex
@@ -207,6 +207,12 @@ async def _refresh_taste_from_backend_metrics(
 
     await store.save_user_taste(user_uuid, rebuilt, mark_dirty=True)
     await store.invalidate_user_candidates(user_uuid)
+    if setting.is_recommend_log_enabled:
+        logger.info(
+            f"[추천 행동 동기화] user={user_uuid}, fetched_metrics={len(metrics)}, "
+            f"top_artists={top_positive_artists(rebuilt, limit=3)}, "
+            f"has_vec={bool(rebuilt.vector)}, synced_ids={len(rebuilt.synced_metric_ids)}"
+        )
     return rebuilt
 
 
@@ -225,6 +231,11 @@ async def load_or_init_user_taste(
             and (now_ts - state.metrics_synced_at) >= refresh_interval
         ):
             return await _refresh_taste_from_backend_metrics(user_uuid, state, idx, now_ts)
+        if setting.is_recommend_log_enabled:
+            logger.info(
+                f"[추천 취향 로드] user={user_uuid}, source=redis_cache, "
+                f"top_artists={top_positive_artists(state, limit=3)}, has_vec={bool(state.vector)}"
+            )
         return state
 
     backed_up = await ingest_client.fetch_member_embedding(user_uuid)
@@ -237,6 +248,11 @@ async def load_or_init_user_taste(
             ):
                 return await _refresh_taste_from_backend_metrics(user_uuid, restored, idx, now_ts)
             await store.save_user_taste(user_uuid, restored, mark_dirty=False)
+            if setting.is_recommend_log_enabled:
+                logger.info(
+                    f"[추천 취향 로드] user={user_uuid}, source=backend_embedding, "
+                    f"top_artists={top_positive_artists(restored, limit=3)}"
+                )
             return restored
         except Exception as e:
             logger.debug(f"[회원 벡터 복원 스킵] ({user_uuid}): {e}")
@@ -247,8 +263,18 @@ async def load_or_init_user_taste(
         rebuilt.synced_metric_ids = await _record_new_metrics_to_trends(metrics, rebuilt, [])
         rebuilt.metrics_synced_at = now_ts
         await store.save_user_taste(user_uuid, rebuilt, mark_dirty=True)
+        if setting.is_recommend_log_enabled:
+            logger.info(
+                f"[추천 취향 로드] user={user_uuid}, source=backend_metrics_init, "
+                f"fetched_metrics={len(metrics)}, top_artists={top_positive_artists(rebuilt, limit=3)}"
+            )
         return rebuilt
 
+    if setting.is_recommend_log_enabled:
+        logger.info(
+            f"[추천 취향 로드] user={user_uuid}, source=cold_start "
+            f"(ingest_configured={ingest_client.is_ingest_configured()})"
+        )
     return UserTasteState(updated_at=now_ts, metrics_synced_at=now_ts)
 
 

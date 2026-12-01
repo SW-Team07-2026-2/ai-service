@@ -299,7 +299,8 @@ def test_offline_ranking_evaluation_and_ingest_hmac(monkeypatch):
     monkeypatch.setattr(ingest_client.setting, "INGEST_MEMBER_SECRET", "secret123")
     headers = ingest_client.build_ingest_headers("GET", "/ingest/members/1/metrics")
     assert headers["X-Ingest-Key-Id"] == "k1"
-    assert len(headers["X-Ingest-Signature"]) == 64
+    assert len(headers["X-Ingest-Signature"]) == 44  # Base64(HMAC-SHA256 32바이트) - Gateway 규격
+    assert "Host" not in headers
 
 
 def test_recommender_admin_endpoints_and_secret_guard(monkeypatch):

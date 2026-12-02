@@ -94,53 +94,14 @@ async def _fetch_detail(path: str) -> dict[str, Any] | None:
     return None
 
 
-_ARTIST_GENDERS: tuple[str, ...] = ("MALE", "FEMALE", "MIXED")
-_ARTIST_COMPOSITIONS: tuple[str, ...] = ("SOLO", "GROUP")
-
-
-async def _fetch_artist_attribute_maps() -> tuple[dict[int, str], dict[int, str]]:
-    """v2 ArtistItem DTO에 gender/composition이 없으므로 필터 쿼리로 각 아티스트의 속성을 수집"""
-    gender_results, comp_results = await asyncio.gather(
-        asyncio.gather(
-            *(
-                _fetch_paginated("/api/catalog/artists", extra_params={"gender": g})
-                for g in _ARTIST_GENDERS
-            )
-        ),
-        asyncio.gather(
-            *(
-                _fetch_paginated("/api/catalog/artists", extra_params={"composition": c})
-                for c in _ARTIST_COMPOSITIONS
-            )
-        ),
-    )
-
-    gender_map: dict[int, str] = {}
-    for g, items in zip(_ARTIST_GENDERS, gender_results):
-        for item in items:
-            aid = item.get("id")
-            if aid is not None:
-                gender_map[int(aid)] = g
-
-    comp_map: dict[int, str] = {}
-    for c, items in zip(_ARTIST_COMPOSITIONS, comp_results):
-        for item in items:
-            aid = item.get("id")
-            if aid is not None:
-                comp_map[int(aid)] = c
-
-    return gender_map, comp_map
-
-
 async def fetch_all_catalog_records() -> list[ItemRecord]:
     """백엔드 공개 API에서 4개 카테고리(아티스트·피지컬·굿즈·공연) 메타데이터 수집"""
-    artists, albums, physicals, goods, concerts, (artist_gender_map, artist_comp_map) = await asyncio.gather(
+    artists, albums, physicals, goods, concerts = await asyncio.gather(
         _fetch_paginated("/api/catalog/artists"),
         _fetch_paginated("/api/catalog/albums"),
         _fetch_paginated("/api/catalog/physical-albums"),
         _fetch_paginated("/api/catalog/goods"),
         _fetch_paginated("/api/concerts"),
-        _fetch_artist_attribute_maps(),
     )
 
     # 앨범 상세(트랙별 tempo/moods/emotions/styles 포함) 병렬 조회
@@ -172,18 +133,22 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
     artist_genres_map: dict[int, list[str]] = {}
 
     # 1. 아티스트
+    gender_count = 0
+    comp_count = 0
     for art, detail in zip(artists, artist_details_list):
         merged = {**art, **(detail or {})}
         aid = int(merged["id"])
         genres = [str(g) for g in (merged.get("genres") or [])]
         artist_genres_map[aid] = genres
         art_payload = dict(art)
-        gender = merged.get("gender") or artist_gender_map.get(aid)
-        composition = merged.get("composition") or artist_comp_map.get(aid)
+        gender = art.get("gender") or (detail or {}).get("gender")
+        composition = art.get("composition") or (detail or {}).get("composition")
         if gender:
             art_payload["gender"] = str(gender).upper()
+            gender_count += 1
         if composition:
             art_payload["composition"] = str(composition).upper()
+            comp_count += 1
         doc, moods = build_artist_doc(merged, albums_by_artist.get(aid))
         records.append(
             ItemRecord(
@@ -272,7 +237,7 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
 
     if setting.is_recommend_log_enabled:
         logger.info(
-            f"[추천 동기화 수집] artists={len(artists)}(gender={len(artist_gender_map)}, comp={len(artist_comp_map)}), "
+            f"[추천 동기화 수집] artists={len(artists)}(gender={gender_count}, comp={comp_count}), "
             f"albums={len(albums)}, physical={len(physicals)}, goods={len(goods)}, concerts={len(concerts)}"
         )
 
@@ -347,41 +312,20 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
 
 
 async def _fetch_single_artist_attributes(artist_id: int) -> tuple[str | None, str | None]:
-    """단건 아티스트 upsert 시 gender · composition 속성 조회 (ids 필터 활용)"""
-    gender_results, comp_results = await asyncio.gather(
-        asyncio.gather(
-            *(
-                _fetch_paginated(
-                    "/api/catalog/artists",
-                    page_size=5,
-                    max_pages=1,
-                    extra_params={"ids": str(artist_id), "gender": g},
-                )
-                for g in _ARTIST_GENDERS
-            )
-        ),
-        asyncio.gather(
-            *(
-                _fetch_paginated(
-                    "/api/catalog/artists",
-                    page_size=5,
-                    max_pages=1,
-                    extra_params={"ids": str(artist_id), "composition": c},
-                )
-                for c in _ARTIST_COMPOSITIONS
-            )
-        ),
+    """단건 아티스트 upsert 시 목록 API(ids 필터 1회)로 gender · composition 속성 조회
+    (상세 API GET /api/catalog/artists/{id} 에는 gender/composition이 미포함)"""
+    items = await _fetch_paginated(
+        "/api/catalog/artists",
+        page_size=5,
+        max_pages=1,
+        extra_params={"ids": str(artist_id)},
     )
-
-    found_gender = next(
-        (g for g, items in zip(_ARTIST_GENDERS, gender_results) if any(it.get("id") == artist_id for it in items)),
-        None,
-    )
-    found_comp = next(
-        (c for c, items in zip(_ARTIST_COMPOSITIONS, comp_results) if any(it.get("id") == artist_id for it in items)),
-        None,
-    )
-    return found_gender, found_comp
+    for it in items:
+        if it.get("id") == artist_id:
+            g = it.get("gender")
+            c = it.get("composition")
+            return (str(g).upper() if g else None, str(c).upper() if c else None)
+    return None, None
 
 
 async def upsert_single_item_from_backend(

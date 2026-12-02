@@ -3,9 +3,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.chatbot import skill as chatbot_skill
-from app.config import constant
+from app.config import constant, setting
 from app.main import app
-from app.recommender import embedding, index, ingest_client, service, store
+from app.recommender import embedding, index, ingest_client, service, store, trainer
 from app.recommender.schemas import FeedbackRequest, ItemRecord
 from app.server import redis as server_redis
 from tests.conftest import FakeRedis
@@ -596,6 +596,130 @@ def test_recommender_blocks_with_503_when_index_not_ready_and_recovers(monkeypat
         ok_res = client.get("/api/recommender/popular/artists")
         assert ok_res.status_code == 200
         assert len(ok_res.json()["items"]) > 0
+
+
+async def test_redis_down_blocks_serving_and_skips_catalog_sync(monkeypatch):
+    """Redis 연결 불가 시 메모리에 인덱스가 있어도 503 차단하고, 동기화/임베딩 작업도 즉시 중단"""
+    async def redis_down():
+        return False
+
+    async def redis_up():
+        return True
+
+    called_sync = False
+
+    async def fake_sync(*, save_artifact: bool = True):
+        nonlocal called_sync
+        called_sync = True
+        return 10
+
+    monkeypatch.setattr(server_redis, "ping", redis_down)
+    monkeypatch.setattr(service, "sync_catalog_to_index", fake_sync)
+
+    # 1. 동기화 시도 시 백엔드 수집·임베딩을 호출하지 않고 즉시 중단
+    with pytest.raises(RuntimeError):
+        await service.sync_catalog_items()
+    assert called_sync is False
+
+    # 2. 메모리에 인덱스가 있더라도 Redis가 죽었으면 503 차단
+    with TestClient(app) as client:
+        res = client.get("/api/recommender/similar/ARTIST/1")
+        assert res.status_code == 503
+
+        # 3. Redis 복구 시 즉시 200 자동 회복
+        monkeypatch.setattr(server_redis, "ping", redis_up)
+        ok = client.get("/api/recommender/similar/ARTIST/1")
+        assert ok.status_code == 200
+
+
+def test_train_numpy_bpr_uses_real_metrics_and_handles_hard_negatives():
+    """실제 /ingest/metrics 데이터가 충분하면 실데이터로 BPR 학습하고, 부족하면 합성 데이터로 폴백"""
+    idx = _build_demo_index()
+    records = idx.all_records
+    text_mat = idx.text_matrix.copy()
+
+    # 1. 실데이터 충분 (유저 3명, SEARCH null targetId + BOUNCE/DISLIKE 하드 네거티브 포함)
+    real_metrics = [
+        {"userId": 1, "targetType": "ARTIST", "targetId": 1, "metricType": "FOLLOW", "metricValue": 1},
+        {"userId": 1, "targetType": "PHYSICAL_ALBUM", "targetId": 10, "metricType": "PURCHASE", "metricValue": 1},
+        {"userId": 1, "targetType": "CONCERT", "targetId": 201, "metricType": "DETAIL_VIEW", "metricValue": 1},
+        {"userId": 1, "targetType": "ARTIST", "targetId": 2, "metricType": "DWELL", "metricValue": 1500},  # BOUNCE
+        {"userId": 1, "targetType": "ARTIST", "targetId": None, "metricType": "SEARCH", "metricValue": 1},  # skip
+        {"userId": 2, "targetType": "ARTIST", "targetId": 2, "metricType": "FOLLOW", "metricValue": 1},
+        {"userId": 2, "targetType": "GOODS", "targetId": 101, "metricType": "CART_ADD", "metricValue": 1},
+        {"userId": 2, "targetType": "ARTIST", "targetId": 1, "metricType": "DISLIKE", "metricValue": 1},
+        {"userId": 3, "targetType": "ARTIST", "targetId": 3, "metricType": "FOLLOW", "metricValue": 1},
+        {"userId": 3, "targetType": "CONCERT", "targetId": 202, "metricType": "BOOKING", "metricValue": 1},
+    ]
+    rec_mat, summary = trainer.train_numpy_bpr(
+        records,
+        text_mat,
+        metrics=real_metrics,
+        projector=idx.projector,
+        epochs=5,
+    )
+    assert rec_mat.shape == (len(records), 128)
+    assert summary["data_source"] == "real_metrics"
+    assert summary["metrics_count"] == len(real_metrics)
+    assert summary["real_users"] == 3
+    assert summary["training_triples"] >= 10
+
+    # 2. 실데이터 부족 시 합성 데이터 폴백
+    _, fallback_summary = trainer.train_numpy_bpr(
+        records,
+        text_mat,
+        metrics=[{"userId": 1, "targetType": "ARTIST", "targetId": 1, "metricType": "DETAIL_VIEW", "metricValue": 1}],
+        projector=idx.projector,
+        epochs=3,
+    )
+    assert fallback_summary["data_source"] == "synthetic_fallback"
+
+
+async def test_fetch_all_metrics_cursor_pagination(monkeypatch):
+    """GET /ingest/metrics 커서 페이징 전량 수집 및 서명 경로 검증"""
+    monkeypatch.setattr(setting, "INGEST_MEMBER_KEY_ID", "test-key")
+    monkeypatch.setattr(setting, "INGEST_MEMBER_SECRET", "test-secret")
+    monkeypatch.setattr(setting, "BACKEND_URL", "http://gateway.indie.svc.cluster.local:8080")
+
+    requested_urls: list[str] = []
+
+    class FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        async def get(self, url: str, headers: dict, timeout: float):
+            requested_urls.append(url)
+            assert "X-Ingest-Signature" in headers
+            if "cursor=" not in url:
+                return FakeResp({
+                    "isSuccess": True,
+                    "result": {
+                        "items": [{"userId": 1, "targetType": "ARTIST", "targetId": 1, "metricType": "FOLLOW"}],
+                        "nextCursor": "cur-2",
+                        "hasNext": True,
+                    },
+                })
+            return FakeResp({
+                "isSuccess": True,
+                "result": {
+                    "items": [{"userId": 2, "targetType": "CONCERT", "targetId": 201, "metricType": "BOOKING"}],
+                    "nextCursor": None,
+                    "hasNext": False,
+                },
+            })
+
+    monkeypatch.setattr(ingest_client, "get_backend_client", lambda: FakeClient())
+    items = await ingest_client.fetch_all_metrics(days=90, limit=500)
+    assert len(items) == 2
+    assert len(requested_urls) == 2
+    assert "limit=500" in requested_urls[0]
+    assert "cursor=cur-2" in requested_urls[1]
+
 
 
 

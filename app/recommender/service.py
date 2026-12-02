@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from app.config import constant, logger, setting, to_kst
+from app.server import redis as server_redis
 from . import ingest_client, store
 from .catalog_sync import sync_catalog_to_index, upsert_single_item_from_backend
 from .embedding import embed_query, l2_normalize
@@ -90,6 +91,11 @@ def is_ready() -> bool:
     return get_item_index().is_ready
 
 
+async def is_redis_available() -> bool:
+    """Redis 저장소 연결 가능 여부 (로컬 메모리 단독 서빙 방지)"""
+    return await server_redis.ping()
+
+
 def get_last_sync_error() -> str | None:
     return _last_sync_error
 
@@ -128,7 +134,7 @@ async def _writeback_loop() -> None:
 
 
 async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
-    """기동 직후 및 주기적 카탈로그 동기화 — 필수 데이터 미준비 시 짧은 주기로 자동 복구"""
+    """기동 직후 및 주기적 카탈로그 동기화 — Redis 불가 시 수집/임베딩을 생략하고 복구 시 자동 재개"""
     global _last_sync_error
     first_run = run_immediately
 
@@ -142,7 +148,28 @@ async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
             await asyncio.sleep(interval)
         first_run = False
 
+        if not await server_redis.ping():
+            _last_sync_error = "Redis 연결 불가"
+            logger.error(
+                f"[Recommender 서비스 중단] Redis 연결 불가 — 백엔드 수집·임베딩을 생략하고 "
+                f"{constant.REC_RECOVERY_RETRY_INTERVAL_SECONDS}초 후 자동 복구 재확인"
+            )
+            continue
+
         was_ready = get_item_index().is_ready
+        # Redis가 복구되었고 메모리가 비어 있으면 먼저 기존 Redis 스냅샷 로드 시도 (불필요한 재임베딩 방지)
+        if not was_ready:
+            snap = await store.load_index_snapshot()
+            if snap is not None:
+                ver, b64 = snap
+                idx = get_item_index()
+                if await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver):
+                    _last_sync_error = None
+                    logger.info(
+                        f"[Recommender 자동 복구 완료] Redis 스냅샷 로드 ({idx.item_count}건, v{idx.version}) — 추천 API 정상 재개"
+                    )
+                    continue
+
         try:
             count = await sync_catalog_items()
             if count > 0:
@@ -172,26 +199,35 @@ async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
 
 
 async def startup() -> None:
-    """서버 시작 시 Redis 중앙 스냅샷 로드 후 백그라운드 루프 시작 (100% Redis 전용)"""
+    """서버 시작 시 Redis 연결 확인 -> Redis 중앙 스냅샷 로드 후 백그라운드 루프 시작"""
+    global _last_sync_error
     idx = get_item_index()
     loaded = False
+    redis_up = await server_redis.ping()
 
-    snap = await store.load_index_snapshot()
-    if snap is not None:
-        ver, b64 = snap
-        loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
-
-    if loaded:
-        logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version}, storage=redis)")
+    if not redis_up:
+        _last_sync_error = "Redis 연결 불가"
+        logger.error(
+            "[Recommender 서비스 중단] 기동 시 Redis 연결 불가 — 카탈로그 수집·임베딩을 생략하고 자동 복구 대기"
+        )
     else:
-        logger.info("Recommender Redis 스냅샷 없음 — 백그라운드 초기 동기화 대기")
+        snap = await store.load_index_snapshot()
+        if snap is not None:
+            ver, b64 = snap
+            loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
+
+        if loaded:
+            _last_sync_error = None
+            logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version}, storage=redis)")
+        else:
+            logger.info("Recommender Redis 스냅샷 없음 — 백그라운드 초기 동기화 대기")
 
     if not _scheduler_tasks:
         _scheduler_tasks.append(asyncio.create_task(_writeback_loop()))
         _scheduler_tasks.append(
             asyncio.create_task(
                 _catalog_sync_loop(
-                    run_immediately=(not loaded and constant.REC_AUTO_SYNC_ON_STARTUP)
+                    run_immediately=(redis_up and not loaded and constant.REC_AUTO_SYNC_ON_STARTUP)
                 )
             )
         )
@@ -684,8 +720,11 @@ async def apply_feedback(user_uuid: str, feedback: FeedbackRequest) -> None:
 
 
 async def sync_catalog_items() -> int:
-    """백엔드 공개 카탈로그/공연 API에서 아이템 전체 동기화"""
+    """백엔드 공개 카탈로그/공연 API에서 아이템 전체 동기화 (Redis 연결 필수)"""
     global _last_synced_at, _last_sync_error
+    if not await server_redis.ping():
+        _last_sync_error = "Redis 연결 불가"
+        raise RuntimeError("Redis 연결 불가로 카탈로그 동기화를 중단합니다.")
     count = await sync_catalog_to_index(save_artifact=True)
     if count > 0:
         _last_synced_at = time.time()
@@ -695,7 +734,9 @@ async def sync_catalog_items() -> int:
 
 
 async def upsert_item_from_backend(target_type: TargetType, item_id: int) -> bool:
-    """관리자 등록/수정 직후 단일 아이템 1건만 즉시 임베딩 및 인덱스 반영"""
+    """관리자 등록/수정 직후 단일 아이템 1건만 즉시 임베딩 및 인덱스 반영 (Redis 연결 필수)"""
+    if not await server_redis.ping():
+        raise RuntimeError("Redis 연결 불가로 단일 아이템 반영을 중단합니다.")
     rec = await upsert_single_item_from_backend(target_type, item_id, save_artifact=True)
     if rec is None:
         return False
@@ -736,8 +777,10 @@ async def train_recommender_index(
     lr: float = 0.05,
     alpha: float = 0.55,
 ) -> dict[str, Any]:
-    """서버 내부 NumPy BPR 자체 학습 실행 -> 인덱스 교체 -> Redis 중앙 스냅샷 전파"""
+    """서버 내부 NumPy BPR 자체 학습 실행 -> 인덱스 교체 -> Redis 중앙 스냅샷 전파 (Redis 필수)"""
     started_at = time.perf_counter()
+    if not await server_redis.ping():
+        return {"ok": False, "reason": "REDIS_UNAVAILABLE", "num_items": 0}
     await ensure_latest_index()
     idx = get_item_index()
     if not idx.is_ready or idx.item_count < 2:
@@ -745,10 +788,12 @@ async def train_recommender_index(
 
     records = idx.all_records
     text_mat = idx.text_matrix.copy()
+    real_metrics = await ingest_client.fetch_all_metrics()
     new_rec_mat, summary = await asyncio.to_thread(
         train_numpy_bpr,
         records,
         text_mat,
+        metrics=real_metrics,
         projector=idx.projector,
         epochs=epochs,
         lr=lr,
@@ -772,7 +817,8 @@ async def train_recommender_index(
         logger.info(f"[추천 자체 학습 완료] {result}")
     else:
         logger.info(
-            f"[추천 자체 학습 완료] items={idx.item_count}, v{idx.version}, "
+            f"[추천 자체 학습 완료] source={summary.get('data_source')}, items={idx.item_count}, "
+            f"metrics={summary.get('metrics_count')}, v{idx.version}, "
             f"loss={summary['final_loss']}, HR@10={summary['hit_rate_at_10']}, elapsed={elapsed_ms}ms"
         )
     return result

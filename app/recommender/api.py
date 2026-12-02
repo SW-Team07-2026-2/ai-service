@@ -41,7 +41,13 @@ AdminGuard = Depends(_verify_admin)
 
 
 async def _require_recommender_ready() -> None:
-    """필수 추천 데이터가 준비되지 않은 경우 로그를 남기고 503으로 요청 차단 (자동 복구 시 즉시 해제)"""
+    """Redis 연결 불가 또는 필수 추천 인덱스 미준비 시 로그를 남기고 503으로 요청 차단 (복구 시 자동 해제)"""
+    if not await service.is_redis_available():
+        logger.error("[Recommender 요청 차단(503)] Redis 연결 불가 — 메모리 단독 서빙 차단")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Redis 연결 불가로 추천 서비스가 일시 중단되었습니다. 복구 후 자동으로 재개됩니다.",
+        )
     if not service.is_ready():
         await service.ensure_latest_index(force=True)
     if not service.is_ready():

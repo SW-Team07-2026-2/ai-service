@@ -73,7 +73,7 @@
   "degraded": false
 }
 ```
-> 인덱스 미준비 시에도 500 대신 `200 OK` + `items: [], degraded: true`를 반환합니다.
+> Redis 연결 불가 또는 인덱스 미준비 시 `503 Service Unavailable`을 반환하며, 장애 해소 시 재시작 없이 자동 회복됩니다.
 
 ---
 
@@ -106,6 +106,7 @@
 | 경로 | 용도 | 인증 |
 | :--- | :--- | :--- |
 | `GET /api/catalog/**`, `GET /api/concerts` | 1시간 주기 카탈로그·공연 증분 동기화 | 공개 |
+| `GET /ingest/metrics?from=...&to=...&limit=1000` | BPR 자체 학습용 전 회원 행동 메트릭 커서 전량 수집 | HMAC (`ingest.member-keys.*`) |
 | `GET /ingest/members/{userId}/metrics?limit=100` | 유저 행동 메트릭 5분 주기 동기화 | HMAC (`ingest.member-keys.*`) |
 | `GET`/`PUT /ingest/members/{userId}/embedding` | 유저 취향 벡터 복구 · 15분 주기 백업 | HMAC (`ingest.member-keys.*`) |
 

@@ -1,6 +1,7 @@
-"""백엔드 Gateway 서명 경로(/ingest/members/**) 연동 클라이언트.
+"""백엔드 Gateway 서명 경로(/ingest/**) 연동 클라이언트.
 
-v2 API 명세서 9장:
+v2 API 명세서 9장 및 대량 메트릭 API:
+- GET  /ingest/metrics                     (BPR 배치 학습용 전 회원 행동 메트릭 커서 조회)
 - GET  /ingest/members/{userId}/metrics
 - GET  /ingest/members/{userId}/embedding
 - PUT  /ingest/members/{userId}/embedding
@@ -8,12 +9,14 @@ v2 API 명세서 9장:
 """
 
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
 import time
-import uuid
 from typing import Any
+from urllib.parse import urlencode
+import uuid
 
 import httpx
 
@@ -23,6 +26,7 @@ from app.server.http import get_backend_client
 __all__ = [
     "is_ingest_configured",
     "build_ingest_headers",
+    "fetch_all_metrics",
     "fetch_member_metrics",
     "fetch_member_embedding",
     "put_member_embedding",
@@ -61,6 +65,81 @@ def build_ingest_headers(
     }
     # Host 는 덮어쓰지 않음 - Gateway IngestFilter 는 내부 이름(gateway...) Host 만 받음 (BACKEND_HOST 는 /api 용)
     return headers
+
+
+async def fetch_all_metrics(
+    *,
+    days: int = 180,
+    limit: int = 1000,
+    max_pages: int = 100,
+    target_types: list[str] | None = None,
+    metric_types: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """백엔드 대량 행동 메트릭(GET /ingest/metrics)을 커서 페이징으로 전량 수집.
+
+    - 기간은 최대 6개월(180일) 이내로 제한 (UTC Z 포맷 사용).
+    - 키 미설정 또는 통신 실패 시 지금까지 수집된 목록(또는 빈 목록) 반환.
+    """
+    if not is_ingest_configured():
+        return []
+
+    clamped_days = max(1, min(int(days), 180))
+    clamped_limit = max(1, min(int(limit), 1000))
+    to_dt = datetime.now(timezone.utc)
+    from_dt = to_dt - timedelta(days=clamped_days)
+    from_str = from_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    to_str = to_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    collected: list[dict[str, Any]] = []
+    cursor: str | None = None
+
+    for _ in range(max(1, max_pages)):
+        params: list[tuple[str, str]] = [
+            ("from", from_str),
+            ("to", to_str),
+            ("limit", str(clamped_limit)),
+        ]
+        if target_types:
+            params.append(("targetType", ",".join(target_types)))
+        if metric_types:
+            params.append(("metricType", ",".join(metric_types)))
+        if cursor:
+            params.append(("cursor", cursor))
+
+        path = f"/ingest/metrics?{urlencode(params)}"
+        url = f"{setting.BACKEND_URL.rstrip('/')}{path}"
+        headers = build_ingest_headers("GET", path)
+
+        try:
+            res = await get_backend_client().get(
+                url,
+                headers=headers,
+                timeout=constant.BACKEND_HTTP_TIMEOUT_SECONDS,
+            )
+            if res.status_code != 200:
+                logger.warning(f"[대량 메트릭 조회 실패] status={res.status_code} collected={len(collected)}")
+                break
+            data = res.json()
+            if not isinstance(data, dict) or data.get("isSuccess") is False:
+                break
+            result = data.get("result")
+            if not isinstance(result, dict):
+                break
+            items = result.get("items") or []
+            if isinstance(items, list):
+                collected.extend(it for it in items if isinstance(it, dict))
+            next_cursor = result.get("nextCursor")
+            has_next = bool(result.get("hasNext"))
+            if not has_next or not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+        except (httpx.HTTPError, ValueError) as e:
+            logger.warning(f"[대량 메트릭 조회 오류] collected={len(collected)}: {e}")
+            break
+
+    if setting.is_recommend_log_enabled:
+        logger.info(f"[대량 메트릭 수집 완료] total={len(collected)} (range={clamped_days}d)")
+    return collected
 
 
 async def fetch_member_metrics(user_id: str, *, limit: int = 100) -> list[dict[str, Any]]:

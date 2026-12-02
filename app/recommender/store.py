@@ -15,7 +15,6 @@ __all__ = [
     "make_popular_cache_key",
     "make_fandom_trend_key",
     "make_global_trend_key",
-    "make_index_snapshot_key",
     "make_index_version_key",
     "get_user_taste",
     "save_user_taste",
@@ -31,9 +30,9 @@ __all__ = [
     "record_trend_event",
     "get_fandom_trends",
     "get_global_trends",
-    "save_index_snapshot",
+    "replace_global_trends",
+    "bump_index_version",
     "get_index_version",
-    "load_index_snapshot",
 ]
 
 ALL_CATEGORIES: tuple[RecommendCategory, ...] = (
@@ -70,10 +69,6 @@ def make_fandom_trend_key(artist_id: int) -> str:
 
 def make_global_trend_key(category: RecommendCategory) -> str:
     return f"rec:trend:global:{category}"
-
-
-def make_index_snapshot_key() -> str:
-    return "rec:index:snapshot"
 
 
 def make_index_version_key() -> str:
@@ -274,15 +269,31 @@ async def get_global_trends(category: RecommendCategory, top_k: int = 30) -> dic
         return {}
 
 
-async def save_index_snapshot(snapshot_b64: str) -> int:
-    """K8s 멀티 Pod 공유용 인덱스 스냅샷을 Redis에 저장하고 버전을 1 증가"""
+async def replace_global_trends(
+    category: RecommendCategory,
+    scores: dict[str, float],
+) -> None:
+    """최근 행동 메트릭 기반 부트스트랩 시 카테고리별 전체 트렌드 ZSET을 중복 없이 재적재"""
+    if not scores:
+        return
     try:
         r = get_client()
-        await r.set(make_index_snapshot_key(), snapshot_b64)
-        new_version = int(await r.incr(make_index_version_key()))
-        return new_version
+        global_key = make_global_trend_key(category)
+        await r.delete(global_key)
+        for item_key, score in scores.items():
+            if score > 0:
+                await r.zincrby(global_key, float(score), item_key)
+        await r.expire(global_key, 60 * 60 * 24)
     except Exception as e:
-        logger.warning(f"[인덱스 스냅샷 Redis 저장 실패]: {e}")
+        logger.debug(f"[글로벌 트렌드 재적재 실패] ({category}): {e}")
+
+
+async def bump_index_version() -> int:
+    """Qdrant 갱신 후 멀티 Pod 동기화용 버전 번호를 1 증가"""
+    try:
+        return int(await get_client().incr(make_index_version_key()))
+    except Exception as e:
+        logger.warning(f"[인덱스 버전 갱신 실패]: {e}")
         return 0
 
 
@@ -293,18 +304,3 @@ async def get_index_version() -> int:
         return int(raw) if raw else 0
     except Exception:
         return 0
-
-
-async def load_index_snapshot() -> tuple[int, str] | None:
-    """Redis에서 최신 인덱스 스냅샷과 버전 조회"""
-    try:
-        r = get_client()
-        snapshot = await r.get(make_index_snapshot_key())
-        if not snapshot:
-            return None
-        ver_raw = await r.get(make_index_version_key())
-        version = int(ver_raw) if ver_raw else 1
-        return version, str(snapshot)
-    except Exception as e:
-        logger.warning(f"[인덱스 스냅샷 Redis 조회 실패]: {e}")
-        return None

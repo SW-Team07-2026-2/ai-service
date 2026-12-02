@@ -9,6 +9,8 @@ os.environ.setdefault("BACKEND_URL", "http://localhost:8080")
 os.environ.setdefault("LLM_MODEL", "gemini-flash-lite-latest")
 os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key")
 os.environ.setdefault("EXA_API_KEY", "test-exa-key")
+os.environ.setdefault("QDRANT_URL", "https://test.qdrant.local")
+os.environ.setdefault("QDRANT_API_KEY", "test-qdrant-key")
 
 
 class FakePipeline:

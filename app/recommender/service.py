@@ -9,7 +9,7 @@ import numpy as np
 
 from app.config import constant, logger, setting, to_kst
 from app.server import redis as server_redis
-from . import ingest_client, store
+from . import ingest_client, qdrant_store, store
 from .catalog_sync import sync_catalog_to_index, upsert_single_item_from_backend
 from .embedding import embed_query, l2_normalize
 from .index import get_item_index
@@ -21,6 +21,7 @@ from .schemas import (
     RecommendationPage,
     RecommendedItem,
     SemanticSearchResponse,
+    TARGET_TYPE_TO_CATEGORY,
     TargetType,
 )
 from .scoring import (
@@ -83,7 +84,7 @@ _last_version_check_at: float = 0.0
 _VERSION_CHECK_INTERVAL_SECONDS: float = 5.0
 
 # 백엔드 /ingest/members/{userId}/metrics 주기적 재동기화 간격 (초)
-METRICS_REFRESH_INTERVAL_SECONDS: float = 300.0
+METRICS_REFRESH_INTERVAL_SECONDS: float = 15.0
 
 
 def is_ready() -> bool:
@@ -100,8 +101,20 @@ def get_last_sync_error() -> str | None:
     return _last_sync_error
 
 
+async def _load_index_from_storage() -> bool:
+    """Qdrant Cloud 벡터 DB에서 전체 아이템 인덱스 로드"""
+    idx = get_item_index()
+    records, text_mat, rec_mat = await qdrant_store.scroll_all_points()
+    if not records:
+        return False
+    idx.build(records, text_mat, rec_mat, projector=idx.projector)
+    ver = await store.get_index_version()
+    idx.set_version(max(ver, 1))
+    return True
+
+
 async def ensure_latest_index(*, force: bool = False) -> None:
-    """K8s 멀티 Pod 환경에서 Redis 중앙 스냅샷 버전이 올라갔으면 즉시 로컬 메모리를 핫 리로드"""
+    """K8s 멀티 Pod 환경에서 중앙 저장소(Qdrant/Redis) 버전이 올라갔으면 즉시 로컬 메모리를 핫 리로드"""
     global _last_version_check_at
     now = time.time()
     if not force and (now - _last_version_check_at) < _VERSION_CHECK_INTERVAL_SECONDS:
@@ -113,10 +126,7 @@ async def ensure_latest_index(*, force: bool = False) -> None:
     if remote_ver <= 0 or remote_ver <= idx.version:
         return
 
-    snap = await store.load_index_snapshot()
-    if snap is not None:
-        ver, b64 = snap
-        await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
+    await _load_index_from_storage()
 
 
 async def _writeback_loop() -> None:
@@ -156,19 +166,24 @@ async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
             )
             continue
 
+        if not await qdrant_store.ping():
+            _last_sync_error = "Qdrant 연결 불가"
+            logger.error(
+                f"[Recommender 서비스 중단] Qdrant 연결 불가 — 백엔드 수집·임베딩을 생략하고 "
+                f"{constant.REC_RECOVERY_RETRY_INTERVAL_SECONDS}초 후 자동 복구 재확인"
+            )
+            continue
+
         was_ready = get_item_index().is_ready
-        # Redis가 복구되었고 메모리가 비어 있으면 먼저 기존 Redis 스냅샷 로드 시도 (불필요한 재임베딩 방지)
+        # Redis·Qdrant가 복구되었고 메모리가 비어 있으면 먼저 Qdrant 로드 시도 (불필요한 재임베딩 방지)
         if not was_ready:
-            snap = await store.load_index_snapshot()
-            if snap is not None:
-                ver, b64 = snap
+            if await _load_index_from_storage():
                 idx = get_item_index()
-                if await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver):
-                    _last_sync_error = None
-                    logger.info(
-                        f"[Recommender 자동 복구 완료] Redis 스냅샷 로드 ({idx.item_count}건, v{idx.version}) — 추천 API 정상 재개"
-                    )
-                    continue
+                _last_sync_error = None
+                logger.info(
+                    f"[Recommender 자동 복구 완료] Qdrant 로드 ({idx.item_count}건, v{idx.version}) — 추천 API 정상 재개"
+                )
+                continue
 
         try:
             count = await sync_catalog_items()
@@ -204,30 +219,33 @@ async def startup() -> None:
     idx = get_item_index()
     loaded = False
     redis_up = await server_redis.ping()
+    qdrant_up = await qdrant_store.ping() if redis_up else False
 
     if not redis_up:
         _last_sync_error = "Redis 연결 불가"
         logger.error(
             "[Recommender 서비스 중단] 기동 시 Redis 연결 불가 — 카탈로그 수집·임베딩을 생략하고 자동 복구 대기"
         )
+    elif not qdrant_up:
+        _last_sync_error = "Qdrant 연결 불가"
+        logger.error(
+            "[Recommender 서비스 중단] 기동 시 Qdrant 연결 불가 — 카탈로그 수집·임베딩을 생략하고 자동 복구 대기"
+        )
     else:
-        snap = await store.load_index_snapshot()
-        if snap is not None:
-            ver, b64 = snap
-            loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
+        loaded = await _load_index_from_storage()
 
         if loaded:
             _last_sync_error = None
-            logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version}, storage=redis)")
+            logger.info(f"Recommender 준비 완료 ({idx.item_count}건, v{idx.version}, storage=qdrant)")
         else:
-            logger.info("Recommender Redis 스냅샷 없음 — 백그라운드 초기 동기화 대기")
+            logger.info("Recommender Qdrant 컬렉션 비어 있음 — 백그라운드 초기 동기화 대기")
 
     if not _scheduler_tasks:
         _scheduler_tasks.append(asyncio.create_task(_writeback_loop()))
         _scheduler_tasks.append(
             asyncio.create_task(
                 _catalog_sync_loop(
-                    run_immediately=(redis_up and not loaded and constant.REC_AUTO_SYNC_ON_STARTUP)
+                    run_immediately=(redis_up and qdrant_up and not loaded and constant.REC_AUTO_SYNC_ON_STARTUP)
                 )
             )
         )
@@ -249,6 +267,7 @@ async def shutdown() -> None:
             logger.info(f"Recommender 종료 전 Write-Back 완료: {flushed}건")
     except Exception as e:
         logger.warning(f"Recommender 종료 정리 중 경고: {e}")
+    await qdrant_store.close_client()
 
 
 def get_status() -> dict[str, Any]:
@@ -272,7 +291,8 @@ def get_admin_status() -> dict[str, Any]:
     return {
         **get_status(),
         "counts_by_type": by_type,
-        "storage": "redis",
+        "storage": "qdrant",
+        "qdrant_collection": setting.QDRANT_COLLECTION,
         "scheduler_running": any(not t.done() for t in _scheduler_tasks),
         "last_synced_at": to_kst(_last_synced_at).isoformat(timespec="seconds") if _last_synced_at else None,
         "last_writeback_at": to_kst(_last_writeback_at).isoformat(timespec="seconds") if _last_writeback_at else None,
@@ -428,7 +448,8 @@ async def get_popular(
             t_score = max(0.0, global_trends.get(r.item_key, 0.0)) / max_trend if max_trend > 0 else 0.0
             p_score = math.log1p(max(0.0, r.popularity_prior)) / math.log1p(max_prior) if max_prior > 0 else 0.0
             f_score = 1.0 if is_fresh(r.released_at, now_ts) else 0.0
-            total = 0.60 * t_score + 0.30 * p_score + 0.10 * f_score
+            inactive_penalty = -0.50 if not r.is_active else 0.0
+            total = 0.60 * t_score + 0.30 * p_score + 0.10 * f_score + inactive_penalty
             scored.append(
                 {
                     "item_key": r.item_key,
@@ -645,13 +666,16 @@ async def semantic_search(
         logger.warning(f"[시맨틱 검색 임베딩 실패 -> 키워드 폴백] query={clean_query}: {e}")
         return keyword_fallback_search(idx, clean_query, target_types, size)
 
-    text_hits = await asyncio.to_thread(
-        idx.search_text,
-        q_vec,
-        target_types=target_types,
-        top_k=max(size * 3, 30),
-        active_only=True,
+    top_k = max(size * 3, 30)
+    t_list = list(target_types) if target_types else None
+
+    text_hits = await qdrant_store.search_vectors(
+        "text", q_vec, target_types=t_list, active_only=True, limit=top_k
     )
+    if not text_hits:
+        text_hits = await asyncio.to_thread(
+            idx.search_text, q_vec, target_types=target_types, top_k=top_k, active_only=True
+        )
     if not text_hits:
         return SemanticSearchResponse(query=clean_query, items=[], degraded=False)
 
@@ -665,13 +689,13 @@ async def semantic_search(
 
     if anchor_vecs:
         cluster_center = l2_normalize(np.mean(np.stack(anchor_vecs, axis=0), axis=0))
-        behav_hits = await asyncio.to_thread(
-            idx.search,
-            cluster_center,
-            target_types=target_types,
-            top_k=max(size * 3, 30),
-            active_only=True,
+        behav_hits = await qdrant_store.search_vectors(
+            "rec", cluster_center, target_types=t_list, active_only=True, limit=top_k
         )
+        if not behav_hits:
+            behav_hits = await asyncio.to_thread(
+                idx.search, cluster_center, target_types=target_types, top_k=top_k, active_only=True
+            )
         behavior_score_map = dict(behav_hits)
 
     all_keys = set(text_score_map.keys()) | set(behavior_score_map.keys())
@@ -719,24 +743,82 @@ async def apply_feedback(user_uuid: str, feedback: FeedbackRequest) -> None:
     )
 
 
+async def bootstrap_global_trends(
+    *,
+    days: int = 14,
+    metrics: list[dict[str, Any]] | None = None,
+) -> int:
+    """최근 행동 메트릭(/ingest/metrics)으로 카테고리별 Redis 글로벌 트렌드 ZSET 초기 적재.
+
+    - 단순 팔로우 순이 아닌 실제 조회·클릭·구매·예매 기반 인기 점수가 즉시 동작하도록 보장.
+    """
+    if metrics is None:
+        if not ingest_client.is_ingest_configured():
+            return 0
+        metrics = await ingest_client.fetch_all_metrics(days=days, limit=1000, max_pages=20)
+    if not metrics:
+        return 0
+
+    by_category: dict[RecommendCategory, dict[str, float]] = {}
+    applied = 0
+    for ev in metrics:
+        if not isinstance(ev, dict):
+            continue
+        t_type = str(ev.get("targetType") or "").upper()
+        t_id = ev.get("targetId")
+        m_type = str(ev.get("metricType") or "").upper()
+        if not t_type or t_id is None or not m_type:
+            continue
+        cat = TARGET_TYPE_TO_CATEGORY.get(t_type)
+        if cat is None:
+            continue
+        try:
+            m_val = float(ev.get("metricValue") or 0.0)
+        except (TypeError, ValueError):
+            m_val = 0.0
+        _, weight = resolve_metric_weight(m_type, m_val)
+        if weight <= 0:
+            continue
+        item_key = f"{t_type}:{t_id}"
+        bucket = by_category.setdefault(cat, {})
+        bucket[item_key] = bucket.get(item_key, 0.0) + weight
+        applied += 1
+
+    for cat, scores in by_category.items():
+        await store.replace_global_trends(cat, scores)
+
+    if applied > 0 and setting.is_recommend_log_enabled:
+        logger.info(
+            f"[글로벌 트렌드 부트스트랩 완료] events={applied}, "
+            f"categories={ {k: len(v) for k, v in by_category.items()} }"
+        )
+    return applied
+
+
 async def sync_catalog_items() -> int:
-    """백엔드 공개 카탈로그/공연 API에서 아이템 전체 동기화 (Redis 연결 필수)"""
+    """백엔드 공개 카탈로그/공연 API에서 아이템 전체 동기화 (Redis · Qdrant 연결 필수)"""
     global _last_synced_at, _last_sync_error
     if not await server_redis.ping():
         _last_sync_error = "Redis 연결 불가"
         raise RuntimeError("Redis 연결 불가로 카탈로그 동기화를 중단합니다.")
+    if not await qdrant_store.ping():
+        _last_sync_error = "Qdrant 연결 불가"
+        raise RuntimeError("Qdrant 연결 불가로 카탈로그 동기화를 중단합니다.")
     count = await sync_catalog_to_index(save_artifact=True)
     if count > 0:
         _last_synced_at = time.time()
         _last_sync_error = None
+        await bootstrap_global_trends(days=14)
         await clear_popular_cache()
     return count
 
 
 async def upsert_item_from_backend(target_type: TargetType, item_id: int) -> bool:
-    """관리자 등록/수정 직후 단일 아이템 1건만 즉시 임베딩 및 인덱스 반영 (Redis 연결 필수)"""
+    """관리자 등록/수정 직후 단일 아이템 1건만 즉시 임베딩 및 Qdrant 반영 (Redis · Qdrant 필수)"""
     if not await server_redis.ping():
         raise RuntimeError("Redis 연결 불가로 단일 아이템 반영을 중단합니다.")
+    if not await qdrant_store.ping():
+        raise RuntimeError("Qdrant 연결 불가로 단일 아이템 반영을 중단합니다.")
     rec = await upsert_single_item_from_backend(target_type, item_id, save_artifact=True)
     if rec is None:
         return False
@@ -745,13 +827,14 @@ async def upsert_item_from_backend(target_type: TargetType, item_id: int) -> boo
 
 
 async def remove_item_from_index(target_type: TargetType, item_id: int) -> bool:
-    """단일 아이템을 인덱스에서 즉시 제거하고 Redis 스냅샷 전파"""
+    """단일 아이템을 인덱스 및 Qdrant에서 즉시 제거"""
     idx = get_item_index()
     key = f"{target_type}:{item_id}"
     if idx.get_item_meta(key) is None:
         return False
     idx.remove_item(key)
-    new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
+    await qdrant_store.delete_item(key)
+    new_ver = await store.bump_index_version()
     if new_ver > 0:
         idx.set_version(new_ver)
     await clear_popular_cache()
@@ -759,13 +842,8 @@ async def remove_item_from_index(target_type: TargetType, item_id: int) -> bool:
 
 
 async def reload_artifact() -> bool:
-    """Redis 중앙 스냅샷을 강제로 즉시 핫 리로드"""
-    idx = get_item_index()
-    snap = await store.load_index_snapshot()
-    if snap is None:
-        return False
-    ver, b64 = snap
-    loaded = await asyncio.to_thread(idx.load_from_snapshot_b64, b64, version=ver)
+    """Qdrant Cloud 벡터 DB를 강제로 즉시 핫 리로드"""
+    loaded = await _load_index_from_storage()
     if loaded:
         await clear_popular_cache()
     return loaded
@@ -777,10 +855,12 @@ async def train_recommender_index(
     lr: float = 0.05,
     alpha: float = 0.55,
 ) -> dict[str, Any]:
-    """서버 내부 NumPy BPR 자체 학습 실행 -> 인덱스 교체 -> Redis 중앙 스냅샷 전파 (Redis 필수)"""
+    """서버 내부 NumPy BPR 자체 학습 실행 -> 인덱스 교체 -> Qdrant 반영 (Redis · Qdrant 필수)"""
     started_at = time.perf_counter()
     if not await server_redis.ping():
         return {"ok": False, "reason": "REDIS_UNAVAILABLE", "num_items": 0}
+    if not await qdrant_store.ping():
+        return {"ok": False, "reason": "QDRANT_UNAVAILABLE", "num_items": 0}
     await ensure_latest_index()
     idx = get_item_index()
     if not idx.is_ready or idx.item_count < 2:
@@ -801,9 +881,12 @@ async def train_recommender_index(
     )
 
     idx.build(records, text_mat, new_rec_mat, projector=idx.projector)
-    new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
+    await qdrant_store.upsert_items(records, text_mat, new_rec_mat)
+    new_ver = await store.bump_index_version()
     if new_ver > 0:
         idx.set_version(new_ver)
+    if real_metrics:
+        await bootstrap_global_trends(metrics=real_metrics)
     await clear_popular_cache()
 
     elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 1)

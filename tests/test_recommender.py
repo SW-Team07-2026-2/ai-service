@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.chatbot import skill as chatbot_skill
 from app.config import constant, setting
 from app.main import app
-from app.recommender import embedding, index, ingest_client, service, store, trainer
+from app.recommender import embedding, index, ingest_client, qdrant_store, service, store, trainer
 from app.recommender.schemas import FeedbackRequest, ItemRecord
 from app.server import redis as server_redis
 from tests.conftest import FakeRedis
@@ -152,10 +152,101 @@ def _build_demo_index() -> index.ItemIndex:
     return idx
 
 
+class _FakeQdrantResp:
+    def __init__(self, status_code: int, payload: dict):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = str(payload)
+
+    def json(self):
+        return self._payload
+
+
+class _FakeQdrantHttpClient:
+    """단위 테스트용 인메모리 Qdrant REST API 스텁"""
+
+    def __init__(self, initial_idx: index.ItemIndex | None = None):
+        self.collection_created = True
+        self.points: dict[str, dict] = {}
+        if initial_idx is not None:
+            for i, rec in enumerate(initial_idx.all_records):
+                pid = qdrant_store.point_id_for_key(rec.item_key)
+                self.points[pid] = {
+                    "id": pid,
+                    "vector": {
+                        "text": initial_idx.text_matrix[i].tolist(),
+                        "rec": initial_idx.rec_matrix[i].tolist(),
+                    },
+                    "payload": qdrant_store._record_to_qdrant_payload(rec),
+                }
+
+    async def get(self, url: str, headers: dict, timeout: float | None = None):
+        if url.endswith("/collections"):
+            return _FakeQdrantResp(200, {"result": {"collections": []}})
+        if not self.collection_created:
+            return _FakeQdrantResp(404, {"status": "not_found"})
+        return _FakeQdrantResp(200, {"result": {"status": "green"}})
+
+    async def put(self, url: str, headers: dict, json: dict):
+        if "/points" in url:
+            for pt in json["points"]:
+                self.points[pt["id"]] = pt
+            return _FakeQdrantResp(200, {"status": "ok"})
+        if "/index" in url:
+            return _FakeQdrantResp(200, {"status": "ok"})
+        self.collection_created = True
+        return _FakeQdrantResp(200, {"status": "ok"})
+
+    async def post(self, url: str, headers: dict, json: dict):
+        if "/points/scroll" in url:
+            return _FakeQdrantResp(
+                200,
+                {"result": {"points": list(self.points.values()), "next_page_offset": None}},
+            )
+        if "/points/query" in url:
+            vec_name = json["using"]
+            q = np.asarray(json["query"], dtype=np.float32)
+            flt = json.get("filter") or {}
+            must = flt.get("must") or []
+            must_not = flt.get("must_not") or []
+            target_types = None
+            active_only = False
+            exclude_keys: set[str] = set()
+            for cond in must:
+                if cond.get("key") == "target_type":
+                    target_types = set((cond.get("match") or {}).get("any") or [])
+                if cond.get("key") == "is_active":
+                    active_only = bool((cond.get("match") or {}).get("value"))
+            for cond in must_not:
+                if cond.get("key") == "item_key":
+                    exclude_keys.update((cond.get("match") or {}).get("any") or [])
+            scored = []
+            for pt in self.points.values():
+                p = pt["payload"]
+                if p.get("item_key") in exclude_keys:
+                    continue
+                if active_only and not p.get("is_active", True):
+                    continue
+                if target_types and p.get("target_type") not in target_types:
+                    continue
+                v = np.asarray(pt["vector"][vec_name], dtype=np.float32)
+                scored.append({"id": pt["id"], "score": float(np.dot(q, v)), "payload": p})
+            scored.sort(key=lambda x: x["score"], reverse=True)
+            return _FakeQdrantResp(200, {"result": {"points": scored[: json["limit"]]}})
+        if "/points/delete" in url:
+            for pid in json["points"]:
+                self.points.pop(pid, None)
+            return _FakeQdrantResp(200, {"status": "ok"})
+        if "/points/count" in url:
+            return _FakeQdrantResp(200, {"result": {"count": len(self.points)}})
+        return _FakeQdrantResp(404, {})
+
+
 @pytest.fixture(autouse=True)
 def _setup_recommender_env(monkeypatch, tmp_path):
     fake_redis = FakeRedis()
     demo_idx = _build_demo_index()
+    fake_qdrant = _FakeQdrantHttpClient(demo_idx)
 
     async def noop_ping():
         return True
@@ -165,11 +256,16 @@ def _setup_recommender_env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(server_redis, "ping", noop_ping)
     monkeypatch.setattr(server_redis, "close", noop_close)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: fake_qdrant)
+    monkeypatch.setattr(qdrant_store, "close_client", noop_close)
+    monkeypatch.setattr(qdrant_store, "_collection_ensured", False)
     monkeypatch.setattr(store, "get_client", lambda: fake_redis)
     monkeypatch.setattr(embedding, "get_client", lambda: fake_redis)
     monkeypatch.setattr(service, "get_item_index", lambda: demo_idx)
     monkeypatch.setattr(index, "_item_index", demo_idx)
     monkeypatch.setattr(constant, "REC_AUTO_SYNC_ON_STARTUP", False)
+    monkeypatch.setattr(setting, "QDRANT_URL", "https://test.qdrant.local")
+    monkeypatch.setattr(setting, "QDRANT_API_KEY", "test-qdrant-key")
     return fake_redis, demo_idx
 
 
@@ -329,21 +425,21 @@ def test_recommender_admin_endpoints_and_secret_guard(monkeypatch):
         assert wb.json()["ok"] is True
 
 
-async def test_redis_snapshot_roundtrip_and_multi_pod_version_sync(_setup_recommender_env):
-    """Pod A가 Redis에 스냅샷을 올리면 Pod B가 버전 변화 감지로 즉시 핫 리로드해야 함"""
+async def test_qdrant_multi_pod_version_sync(_setup_recommender_env, monkeypatch):
+    """Pod A가 Qdrant에 업서트하고 버전을 올리면 Pod B가 버전 변화 감지로 즉시 핫 리로드해야 함"""
     _, demo_idx = _setup_recommender_env
-    b64 = demo_idx.to_snapshot_b64()
-    new_ver = await store.save_index_snapshot(b64)
+    upserted = await qdrant_store.upsert_items(demo_idx.all_records, demo_idx.text_matrix, demo_idx.rec_matrix)
+    assert upserted == demo_idx.item_count
+    new_ver = await store.bump_index_version()
     assert new_ver == 1
 
     # 새로운 빈 Pod B의 ItemIndex 시뮬레이션
     pod_b_idx = index.ItemIndex()
     assert pod_b_idx.is_ready is False
+    monkeypatch.setattr(service, "get_item_index", lambda: pod_b_idx)
 
-    snap = await store.load_index_snapshot()
-    assert snap is not None
-    ver, loaded_b64 = snap
-    assert pod_b_idx.load_from_snapshot_b64(loaded_b64, version=ver) is True
+    await service.ensure_latest_index(force=True)
+    assert pod_b_idx.is_ready is True
     assert pod_b_idx.item_count == demo_idx.item_count
     assert pod_b_idx.version == 1
 
@@ -576,8 +672,10 @@ def test_physical_album_doc_includes_full_track_metadata_and_admin_numpy_train(m
 
 
 def test_recommender_blocks_with_503_when_index_not_ready_and_recovers(monkeypatch):
-    """필수 추천 데이터가 비어 있으면 503으로 차단하고, 인덱스가 채워지면 즉시 200으로 자동 회복"""
+    """필수 추천 데이터(Qdrant 포함)가 비어 있으면 503으로 차단하고, 인덱스가 채워지면 즉시 200으로 자동 회복"""
     empty_idx = index.ItemIndex()
+    empty_qdrant = _FakeQdrantHttpClient(initial_idx=None)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: empty_qdrant)
     monkeypatch.setattr(service, "get_item_index", lambda: empty_idx)
     monkeypatch.setattr(index, "_item_index", empty_idx)
 
@@ -719,6 +817,98 @@ async def test_fetch_all_metrics_cursor_pagination(monkeypatch):
     assert len(requested_urls) == 2
     assert "limit=500" in requested_urls[0]
     assert "cursor=cur-2" in requested_urls[1]
+
+
+async def test_qdrant_store_upsert_scroll_search_and_delete(monkeypatch):
+    """Qdrant Cloud REST 클라이언트(Named Vectors text/rec, Upsert, Scroll, ANN Search, Delete) 검증"""
+    monkeypatch.setattr(setting, "QDRANT_URL", "https://example.qdrant.io")
+    monkeypatch.setattr(setting, "QDRANT_API_KEY", "test-qdrant-key")
+    monkeypatch.setattr(setting, "QDRANT_COLLECTION", "indig_items_test")
+    monkeypatch.setattr(qdrant_store, "_collection_ensured", False)
+
+    stored_points: dict[str, dict] = {}
+    collection_created = False
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    class FakeQdrantClient:
+        async def get(self, url: str, headers: dict, timeout: float | None = None):
+            assert headers.get("api-key") == "test-qdrant-key"
+            if url.endswith("/collections"):
+                return FakeResp(200, {"result": {"collections": []}})
+            if not collection_created:
+                return FakeResp(404, {"status": "not_found"})
+            return FakeResp(200, {"result": {"status": "green"}})
+
+        async def put(self, url: str, headers: dict, json: dict):
+            nonlocal collection_created
+            if "/points" in url:
+                for pt in json["points"]:
+                    stored_points[pt["id"]] = pt
+                return FakeResp(200, {"status": "ok"})
+            if "/index" in url:
+                return FakeResp(200, {"status": "ok"})
+            collection_created = True
+            assert "text" in json["vectors"] and "rec" in json["vectors"]
+            return FakeResp(200, {"status": "ok"})
+
+        async def post(self, url: str, headers: dict, json: dict):
+            if "/points/scroll" in url:
+                return FakeResp(
+                    200,
+                    {"result": {"points": list(stored_points.values()), "next_page_offset": None}},
+                )
+            if "/points/query" in url:
+                vec_name = json["using"]
+                q = np.asarray(json["query"], dtype=np.float32)
+                scored = []
+                for pt in stored_points.values():
+                    v = np.asarray(pt["vector"][vec_name], dtype=np.float32)
+                    scored.append({"id": pt["id"], "score": float(np.dot(q, v)), "payload": pt["payload"]})
+                scored.sort(key=lambda x: x["score"], reverse=True)
+                return FakeResp(200, {"result": {"points": scored[: json["limit"]]}})
+            if "/points/delete" in url:
+                for pid in json["points"]:
+                    stored_points.pop(pid, None)
+                return FakeResp(200, {"status": "ok"})
+            if "/points/count" in url:
+                return FakeResp(200, {"result": {"count": len(stored_points)}})
+            return FakeResp(404, {})
+
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: FakeQdrantClient())
+
+    idx = _build_demo_index()
+    assert await qdrant_store.ping() is True
+    upserted = await qdrant_store.upsert_items(idx.all_records, idx.text_matrix, idx.rec_matrix)
+    assert upserted == idx.item_count
+    assert await qdrant_store.count_points() == idx.item_count
+
+    # Scroll round-trip
+    recs, t_mat, r_mat = await qdrant_store.scroll_all_points()
+    assert len(recs) == idx.item_count
+    assert t_mat.shape == idx.text_matrix.shape
+    assert r_mat.shape == idx.rec_matrix.shape
+
+    # Named Vector HNSW search
+    hits = await qdrant_store.search_vectors("text", idx.text_matrix[0], limit=3)
+    assert hits and hits[0][0] == idx.all_records[0].item_key
+
+    # Admin status reports qdrant storage
+    status_info = service.get_admin_status()
+    assert status_info["storage"] == "qdrant"
+    assert status_info["qdrant_collection"] == "indig_items_test"
+
+    # Single-point delete
+    assert await qdrant_store.delete_item("ARTIST:1") is True
+    assert await qdrant_store.count_points() == idx.item_count - 1
+
 
 
 

@@ -170,11 +170,11 @@ def has_active_filters(filters: dict[str, Any] | None) -> bool:
 def matches_filters(rec: ItemRecord, filters: dict[str, Any] | None) -> bool:
     """v2 API 명세서 0-7과 동일한 칩 필터 규칙 적용 (같은 칩 OR, 다른 칩 AND)"""
     if not filters:
-        return rec.is_active
+        return True
 
     payload = rec.payload or {}
 
-    # 품절 / 마감 기본 처리
+    # 품절 / 마감 필터 (명시적 필터가 있을 때만 제외, 미지정 시 하단 페널티로 노출)
     exclude_sold_out = filters.get("excludeSoldOut")
     sale_statuses: list[str] = filters.get("saleStatus") or []
     if rec.target_type in ("PHYSICAL_ALBUM", "GOODS"):
@@ -183,13 +183,8 @@ def matches_filters(rec: ItemRecord, filters: dict[str, Any] | None) -> bool:
             return False
     elif rec.target_type == "CONCERT":
         status_val = str(payload.get("saleStatus") or ("ON_SALE" if rec.is_active else "CLOSED")).upper()
-        if sale_statuses:
-            if status_val not in sale_statuses:
-                return False
-        elif not rec.is_active or status_val == "CLOSED":
+        if sale_statuses and status_val not in sale_statuses:
             return False
-    elif not rec.is_active:
-        return False
 
     # 장르 (공연/아티스트 공통: 같은 칩 OR)
     genres_filter: list[str] = filters.get("genre") or []
@@ -318,7 +313,7 @@ def score_personalized_candidates(
                 candidate_keys.add(key)
 
         for rec in idx.all_records:
-            if rec.is_active and rec.target_type == target_type and rec.item_key not in disliked:
+            if rec.target_type == target_type and rec.item_key not in disliked:
                 candidate_keys.add(rec.item_key)
 
     if not candidate_keys:
@@ -337,8 +332,6 @@ def score_personalized_candidates(
     for key in candidate_keys:
         rec = idx.get_item_meta(key)
         if rec is None or key in disliked:
-            continue
-        if not has_filters and not rec.is_active:
             continue
         if rec.target_type == "CONCERT" and key in purchased:
             continue
@@ -377,6 +370,9 @@ def score_personalized_candidates(
         else:
             s_fatigue_or_sticky = 0.0
 
+        # 품절/마감 항목은 숨기지 않고 하단으로 자연스럽게 배치
+        inactive_penalty = -0.80 if not rec.is_active else 0.0
+
         total_score = (
             0.45 * s_taste
             + 0.20 * s_artist_aligned
@@ -385,6 +381,7 @@ def score_personalized_candidates(
             + 0.10 * s_fresh
             + s_context
             + s_fatigue_or_sticky
+            + inactive_penalty
         )
 
         reason_type, reason_text = pick_reason(
@@ -465,7 +462,7 @@ def build_ordered_refresh_pool(
     sticky = [x for x in pool if x["item_key"] in sticky_keys]
     others = [x for x in pool if x["item_key"] not in sticky_keys]
 
-    jittered = [(x["score"] + random.uniform(-0.04, 0.04), x) for x in others]
+    jittered = [(x["score"] + random.uniform(-0.12, 0.12), x) for x in others]
     jittered.sort(key=lambda pair: pair[0], reverse=True)
     merged = sticky + [x for _, x in jittered]
     capped = apply_diversity_cap(merged, sticky_keys=sticky_keys, limit=len(merged))

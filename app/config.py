@@ -33,7 +33,12 @@ class Settings(BaseSettings):
 
     EXA_API_KEY: str # ai 웹 검색용
 
-    # Recommender (선택 · 백엔드 /ingest/members/** 서명 키 및 관리자 API 시크릿)
+    # Qdrant Cloud 벡터 DB (필수 — 미설정 시 서버 기동 중단)
+    QDRANT_URL: str
+    QDRANT_API_KEY: str
+    QDRANT_COLLECTION: str = "indig_items"
+
+    # Recommender (선택 · 백엔드 /ingest/** 서명 키 및 관리자 API 시크릿)
     INGEST_MEMBER_KEY_ID: str = ""
     INGEST_MEMBER_SECRET: str = ""
     RECOMMENDER_ADMIN_SECRET: str = ""
@@ -69,6 +74,16 @@ class Settings(BaseSettings):
             ) from None
         return lower
 
+    @field_validator("QDRANT_URL", "QDRANT_API_KEY")
+    @classmethod
+    def validate_qdrant_required(cls, v: str, info) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            msg = f"필수 환경 변수 {info.field_name}가 비어 있습니다. Qdrant 설정 없이는 서버를 시작할 수 없습니다."
+            logging.getLogger("uvicorn.error").error(msg)
+            raise ValueError(msg)
+        return cleaned
+
     @property
     def is_production(self) -> bool:
         return "pro" in self.ENVIRONMENT
@@ -82,7 +97,13 @@ class Settings(BaseSettings):
         return (not self.is_production) and self.LOG_MODE.strip().lower() == "recommend"
 
 
-setting = Settings()
+try:
+    setting = Settings()
+except Exception as _cfg_err:
+    logging.getLogger("uvicorn.error").error(
+        f"[서버 기동 중단] 필수 환경 변수(QDRANT_URL, QDRANT_API_KEY 등) 설정 오류: {_cfg_err}"
+    )
+    raise
 
 
 # 상수
@@ -136,6 +157,7 @@ class Constants:
     REC_AUTO_SYNC_ON_STARTUP: bool = True  # 기동 시 아티팩트 없으면 자동 동기화
     REC_MAX_ARTIST_PER_PAGE: int = 2  # 화면 내 같은 아티스트 최대 노출 수 (Diversity Cap)
     REC_MAX_STICKY_ARTIST_PER_PAGE: int = 3  # 반복 진입(Sticky) 아티스트 허용 상한
+    REC_QDRANT_TIMEOUT_SECONDS: float = 10.0  # Qdrant Cloud REST API 타임아웃 (초)
 
 
 constant = Constants()

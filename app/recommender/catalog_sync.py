@@ -8,7 +8,7 @@ import numpy as np
 
 from app.config import constant, logger, setting
 from app.server.http import get_backend_client
-from . import store
+from . import qdrant_store, store
 from .embedding import (
     build_artist_doc,
     build_concert_doc,
@@ -301,12 +301,16 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
 
     idx.build(records, final_text, final_rec, projector=idx.projector)
     if save_artifact:
-        new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
+        upserted = await qdrant_store.upsert_items(records, final_text, final_rec)
+        if upserted <= 0:
+            raise RuntimeError("Qdrant 벡터 저장에 실패했습니다.")
+        new_ver = await store.bump_index_version()
         if new_ver > 0:
             idx.set_version(new_ver)
 
     logger.info(
-        f"[카탈로그 증분 동기화 완료] 총 {len(records)}건 (신규/변경 임베딩 {len(to_embed_indices)}건, 재사용 {len(reused_text)}건, v{idx.version})"
+        f"[카탈로그 증분 동기화 완료] 총 {len(records)}건 "
+        f"(신규/변경 임베딩 {len(to_embed_indices)}건, 재사용 {len(reused_text)}건, v{idx.version}, storage=qdrant)"
     )
     return len(records)
 
@@ -438,9 +442,19 @@ async def upsert_single_item_from_backend(
     idx = get_item_index()
     idx.upsert_item(record, text_vecs[0])
     if save_artifact:
-        new_ver = await store.save_index_snapshot(idx.to_snapshot_b64())
+        r_vec = idx.get_rec_vector(record.item_key)
+        if r_vec is None:
+            r_vec = project_text_to_rec(text_vecs[0], idx.projector)
+        upserted = await qdrant_store.upsert_items(
+            [record],
+            text_vecs[0].reshape(1, -1),
+            r_vec.reshape(1, -1),
+        )
+        if upserted <= 0:
+            raise RuntimeError(f"Qdrant 단건 Upsert 실패: {record.item_key}")
+        new_ver = await store.bump_index_version()
         if new_ver > 0:
             idx.set_version(new_ver)
-    logger.info(f"[단일 아이템 즉시 반영 완료] {record.item_key} (v{idx.version})")
+    logger.info(f"[단일 아이템 즉시 반영 완료] {record.item_key} (v{idx.version}, storage=qdrant)")
     return record
 

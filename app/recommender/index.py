@@ -48,6 +48,10 @@ class ItemIndex:
     def all_records(self) -> list[ItemRecord]:
         return [self._metadata[k] for k in self._keys]
 
+    @property
+    def rec_matrix(self) -> np.ndarray:
+        return self._rec_matrix
+
     def get_item_meta(self, item_key: str) -> ItemRecord | None:
         return self._metadata.get(item_key)
 

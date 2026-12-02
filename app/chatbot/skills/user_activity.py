@@ -185,7 +185,7 @@ async def _fetch_album_merged_detail(item_id: int) -> tuple[Any | None, dict[str
     product, prod_err = await _fetch_backend_get(
         f"/api/catalog/products/{item_id}", f"album 상품 상세(#{item_id})"
     )
-    if prod_err is None and isinstance(product, dict):
+    if prod_err is None and isinstance(product, dict) and str(product.get("productType") or "").upper() != "GOODS":
         merged: dict[str, Any] = dict(product)
         if merged.get("description"):
             merged["productDescription"] = merged["description"]
@@ -346,7 +346,7 @@ async def filter_catalog(
 
     elif category in ("album", "goods"):
         if category == "album":
-            endpoint = "/api/catalog/search/physical-albums"
+            endpoint = "/api/catalog/search/albums"
             norm_forms = normalize_codes(forms, ALBUM_FORM_LOOKUP)
             if norm_forms:
                 params["format"] = ",".join(norm_forms)

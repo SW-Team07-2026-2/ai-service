@@ -27,6 +27,7 @@ from .schemas import (
 from .scoring import (
     apply_diversity_cap,
     build_ordered_refresh_pool,
+    deduplicate_album_entries,
     has_active_filters,
     is_fresh,
     keyword_fallback_search,
@@ -467,6 +468,8 @@ async def get_popular(
                 }
             )
         scored.sort(key=lambda x: x["score"], reverse=True)
+        if target_type == "PHYSICAL_ALBUM":
+            scored = deduplicate_album_entries(scored)
         cached = apply_diversity_cap(scored, sticky_keys=set(), limit=len(scored))
         if not has_filters:
             await store.cache_popular(category, cached)
@@ -526,12 +529,19 @@ async def get_similar_items(
 
     user_vec = await load_user_vector(user_uuid)
 
+    exclude_keys: set[str] = {anchor_key}
+    anchor_album_id = anchor_meta.payload.get("albumId") if target_type == "PHYSICAL_ALBUM" else None
+    if target_type == "PHYSICAL_ALBUM" and anchor_album_id is not None:
+        for rec in idx.all_records:
+            if rec.target_type == "PHYSICAL_ALBUM" and rec.payload.get("albumId") == anchor_album_id:
+                exclude_keys.add(rec.item_key)
+
     raw_neighbors = await asyncio.to_thread(
         idx.search,
         anchor_vec,
         target_type=target_type,
         top_k=max(size * 3, 30),
-        exclude_keys={anchor_key},
+        exclude_keys=exclude_keys,
         active_only=True,
     )
 
@@ -584,6 +594,8 @@ async def get_similar_items(
         )
 
     scored.sort(key=lambda x: x["score"], reverse=True)
+    if target_type == "PHYSICAL_ALBUM":
+        scored = deduplicate_album_entries(scored)
     result_slice = scored[:size]
     if setting.is_recommend_log_enabled:
         top_preview = [f"{e['item_key']}({e['score']:.3f})" for e in result_slice[:3]]

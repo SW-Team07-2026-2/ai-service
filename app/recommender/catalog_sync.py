@@ -42,7 +42,6 @@ async def _fetch_paginated(
     path: str,
     *,
     page_size: int = 50,
-    max_pages: int = 20,
     extra_params: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """v2 PageResult({items, page, size, hasNext}) 엔드포인트 전체 순회"""
@@ -50,8 +49,9 @@ async def _fetch_paginated(
     client = get_backend_client()
     headers = _backend_headers()
     collected: list[dict[str, Any]] = []
+    page = 0
 
-    for page in range(max_pages):
+    while True:
         params: dict[str, Any] = {"page": page, "size": page_size}
         if extra_params:
             params.update(extra_params)
@@ -69,9 +69,12 @@ async def _fetch_paginated(
             break
         result = body.get("result") or {}
         items = result.get("items") or []
+        if not items:
+            break
         collected.extend(items)
         if not result.get("hasNext"):
             break
+        page += 1
     return collected
 
 
@@ -166,14 +169,40 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
             )
         )
 
-    # 2. 피지컬 앨범 (LP/CD/CASSETTE)
+    # 2. 피지컬 앨범 (LP/CD/CASSETTE) + 피지컬 없는 디지털 전용 앨범 포함
+    covered_album_ids: set[int] = set()
     for item in physicals:
         pid = int(item["id"])
         aid = int(item["artistId"]) if item.get("artistId") is not None else None
         alb_id = int(item["albumId"]) if item.get("albumId") is not None else None
-        doc, genres, moods = build_physical_album_doc(item, album_by_id.get(alb_id or -1))
+        if alb_id is not None:
+            covered_album_ids.add(alb_id)
+        parent_alb = album_by_id.get(alb_id or -1)
+        doc, genres, moods = build_physical_album_doc(item, parent_alb)
         if not genres and aid is not None:
             genres = list(artist_genres_map.get(aid, []))
+        enriched_payload = dict(item)
+        if parent_alb:
+            sibling_physicals = parent_alb.get("physicalAlbums") or []
+            enriched_payload["albumMeta"] = {
+                "title": parent_alb.get("title"),
+                "type": parent_alb.get("type"),
+                "thumbnailUrl": parent_alb.get("thumbnailUrl"),
+                "physicalAlbums": [
+                    {
+                        "id": p.get("id"),
+                        "albumId": p.get("albumId") or alb_id,
+                        "name": p.get("name"),
+                        "format": p.get("format"),
+                        "thumbnailUrl": p.get("thumbnailUrl"),
+                        "mediaImageUrl": p.get("mediaImageUrl"),
+                        "minPrice": p.get("minPrice"),
+                        "soldOut": p.get("soldOut"),
+                    }
+                    for p in sibling_physicals[:4]
+                    if isinstance(p, dict) and p.get("id") is not None
+                ],
+            }
         records.append(
             ItemRecord(
                 item_key=f"PHYSICAL_ALBUM:{pid}",
@@ -186,7 +215,51 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
                 is_active=not bool(item.get("soldOut", False)),
                 released_at=item.get("releasedAt"),
                 text_doc=doc,
-                payload=item,
+                payload=enriched_payload,
+            )
+        )
+
+    # 피지컬 판본이 없는 디지털 전용 앨범도 앨범 탭에 노출되도록 함께 색인
+    for alb_id, alb in album_by_id.items():
+        if alb_id in covered_album_ids:
+            continue
+        aid = int(alb["artistId"]) if alb.get("artistId") is not None else None
+        artist_name = str(alb.get("artistName") or "")
+        alb_title = str(alb.get("title") or "")
+        digital_stub: dict[str, Any] = {
+            "id": alb_id,
+            "albumId": alb_id,
+            "albumTitle": alb_title,
+            "name": alb_title,
+            "artistId": aid,
+            "artistName": artist_name,
+            "releasedAt": alb.get("releasedAt"),
+            "thumbnailUrl": alb.get("thumbnailUrl"),
+            "soldOut": False,
+            "isDigitalOnly": True,
+            "albumMeta": {
+                "title": alb_title,
+                "type": alb.get("type"),
+                "thumbnailUrl": alb.get("thumbnailUrl"),
+                "physicalAlbums": [],
+            },
+        }
+        doc, genres, moods = build_physical_album_doc(digital_stub, alb)
+        if not genres and aid is not None:
+            genres = list(artist_genres_map.get(aid, []))
+        records.append(
+            ItemRecord(
+                item_key=f"PHYSICAL_ALBUM:album-{alb_id}",
+                target_type="PHYSICAL_ALBUM",
+                item_id=alb_id,
+                artist_ids=[aid] if aid is not None else [],
+                artist_names=[artist_name] if artist_name else [],
+                genres=genres,
+                moods=moods,
+                is_active=True,
+                released_at=alb.get("releasedAt"),
+                text_doc=doc,
+                payload=digital_stub,
             )
         )
 

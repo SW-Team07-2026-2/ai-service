@@ -13,6 +13,7 @@ CATEGORY_TO_TARGET_TYPE: dict[str, str] = {
 
 TARGET_TYPE_TO_CATEGORY: dict[str, RecommendCategory] = {
     "ARTIST": "artists",
+    "ALBUM": "physical-albums",
     "PHYSICAL_ALBUM": "physical-albums",
     "GOODS": "goods",
     "CONCERT": "concerts",

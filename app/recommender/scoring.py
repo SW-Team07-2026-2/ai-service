@@ -125,6 +125,20 @@ def apply_diversity_cap(
     return selected
 
 
+def deduplicate_album_entries(scored: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """정렬된 PHYSICAL_ALBUM 후보에서 같은 albumId는 최고 점수 1건만 유지 (앨범 단위 1카드 보장)"""
+    deduped: list[dict[str, Any]] = []
+    seen_albums: set[Any] = set()
+    for entry in scored:
+        alb_id = (entry.get("data") or {}).get("albumId")
+        dedup_key = alb_id if alb_id is not None else entry["item_key"]
+        if dedup_key in seen_albums:
+            continue
+        seen_albums.add(dedup_key)
+        deduped.append(entry)
+    return deduped
+
+
 def to_recommended_item(entry: dict[str, Any]) -> RecommendedItem:
     return RecommendedItem(
         item_id=int(entry["item_id"]),
@@ -178,6 +192,8 @@ def matches_filters(rec: ItemRecord, filters: dict[str, Any] | None) -> bool:
     exclude_sold_out = filters.get("excludeSoldOut")
     sale_statuses: list[str] = filters.get("saleStatus") or []
     if rec.target_type in ("PHYSICAL_ALBUM", "GOODS"):
+        if exclude_sold_out is True and payload.get("isDigitalOnly"):
+            return False
         is_sold_out = bool(payload.get("soldOut", not rec.is_active))
         if exclude_sold_out is True and is_sold_out:
             return False
@@ -409,6 +425,8 @@ def score_personalized_candidates(
         )
 
     scored.sort(key=lambda x: x["score"], reverse=True)
+    if target_type == "PHYSICAL_ALBUM":
+        scored = deduplicate_album_entries(scored)
     return scored
 
 

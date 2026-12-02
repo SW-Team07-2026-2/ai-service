@@ -22,6 +22,7 @@ __all__ = [
     "ensure_collection",
     "upsert_items",
     "delete_item",
+    "delete_items",
     "scroll_all_points",
     "search_vectors",
     "count_points",
@@ -280,19 +281,32 @@ async def upsert_items(
 
 async def delete_item(item_key: str) -> bool:
     """단일 아이템 1건을 Qdrant에서 즉시 삭제"""
-    if not await ensure_collection():
-        return False
+    return (await delete_items([item_key])) > 0
+
+
+async def delete_items(item_keys: list[str], *, batch_size: int = 200) -> int:
+    """여러 아이템을 Qdrant에서 배치 삭제 (전체 동기화 시 백엔드에서 사라진 잔여 포인트 정리용)"""
+    if not item_keys or not await ensure_collection():
+        return 0
     col = _collection_name()
-    try:
-        res = await get_qdrant_client().post(
-            f"{_base_url()}/collections/{col}/points/delete?wait=true",
-            headers=_headers(),
-            json={"points": [point_id_for_key(item_key)]},
-        )
-        return res.status_code in (200, 201)
-    except Exception as e:
-        logger.warning(f"[Qdrant 삭제 실패] ({item_key}): {e}")
-        return False
+    client = get_qdrant_client()
+    deleted = 0
+    for start in range(0, len(item_keys), batch_size):
+        chunk = item_keys[start : start + batch_size]
+        point_ids = [point_id_for_key(k) for k in chunk]
+        try:
+            res = await client.post(
+                f"{_base_url()}/collections/{col}/points/delete?wait=true",
+                headers=_headers(),
+                json={"points": point_ids},
+            )
+            if res.status_code in (200, 201):
+                deleted += len(point_ids)
+            else:
+                logger.warning(f"[Qdrant 배치 삭제 실패] status={res.status_code} count={len(point_ids)}")
+        except Exception as e:
+            logger.warning(f"[Qdrant 배치 삭제 오류] count={len(point_ids)}: {e}")
+    return deleted
 
 
 async def count_points() -> int:

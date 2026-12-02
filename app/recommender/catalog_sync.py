@@ -299,18 +299,25 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
         final_text[orig_i] = t_vec
         final_rec[orig_i] = project_text_to_rec(t_vec, idx.projector)
 
+    current_keys = {r.item_key for r in records}
+    stale_keys = [old.item_key for old in idx.all_records if old.item_key not in current_keys]
+
     idx.build(records, final_text, final_rec, projector=idx.projector)
+    deleted_stale = 0
     if save_artifact:
         upserted = await qdrant_store.upsert_items(records, final_text, final_rec)
         if upserted <= 0:
             raise RuntimeError("Qdrant 벡터 저장에 실패했습니다.")
+        if stale_keys:
+            deleted_stale = await qdrant_store.delete_items(stale_keys)
         new_ver = await store.bump_index_version()
         if new_ver > 0:
             idx.set_version(new_ver)
 
     logger.info(
         f"[카탈로그 증분 동기화 완료] 총 {len(records)}건 "
-        f"(신규/변경 임베딩 {len(to_embed_indices)}건, 재사용 {len(reused_text)}건, v{idx.version}, storage=qdrant)"
+        f"(신규/변경 임베딩 {len(to_embed_indices)}건, 재사용 {len(reused_text)}건, "
+        f"잔여 삭제 {deleted_stale}건, v{idx.version}, storage=qdrant)"
     )
     return len(records)
 

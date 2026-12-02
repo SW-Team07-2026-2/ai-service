@@ -17,3 +17,8 @@
 
 - [AI 챗봇(딘디) 상세 작동 명세서 (docs/about_chatbot.md)](docs/about_chatbot.md)
 - [AI 추천 서비스 상세 작동 명세서 (docs/about_recommender.md)](docs/about_recommender.md)
+
+## 심화 기술 자료 (Technical Whitepaper)
+
+- [AI 챗봇(딘디) 심화 기술 문서 (docs/tech_chatbot.md)](docs/tech_chatbot.md)
+- [AI 개인화 추천·시맨틱 검색 심화 기술 문서 (docs/tech_recommender.md)](docs/tech_recommender.md)

@@ -206,7 +206,7 @@ async def _refresh_taste_from_backend_metrics(
     rebuilt.updated_at = now_ts
 
     await store.save_user_taste(user_uuid, rebuilt, mark_dirty=True)
-    await store.invalidate_user_candidates(user_uuid)
+    await store.invalidate_user_candidates(user_uuid, index_version=idx.version)
     if setting.is_recommend_log_enabled:
         logger.info(
             f"[추천 행동 동기화] user={user_uuid}, fetched_metrics={len(metrics)}, "
@@ -370,4 +370,4 @@ async def apply_feedback_to_user(
 
     # 6. 강한 행동 시 후보군 캐시 즉시 무효화
     if eff_type in CACHE_INVALIDATING_METRICS:
-        await store.invalidate_user_candidates(user_uuid)
+        await store.invalidate_user_candidates(user_uuid, index_version=idx.version)

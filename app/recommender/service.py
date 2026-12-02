@@ -322,7 +322,11 @@ async def get_recommendations(
     sticky_keys = {k for k, cnt in state.revisit_counts.items() if cnt >= 1}
     has_filters = has_active_filters(filters)
 
-    pool = None if has_filters else await store.get_cached_candidates(user_uuid, category)
+    pool = (
+        None
+        if has_filters
+        else await store.get_cached_candidates(user_uuid, category, index_version=idx.version)
+    )
     freshly_scored = False
     if pool is None:
         lock_acquired = (
@@ -331,7 +335,7 @@ async def get_recommendations(
         if not has_filters and not lock_acquired:
             for _ in range(3):
                 await asyncio.sleep(0.08)
-                pool = await store.get_cached_candidates(user_uuid, category)
+                pool = await store.get_cached_candidates(user_uuid, category, index_version=idx.version)
                 if pool is not None:
                     break
 
@@ -363,7 +367,7 @@ async def get_recommendations(
     if page == 0:
         ordered_pool = build_ordered_refresh_pool(pool, sticky_keys=sticky_keys, page_size=size)
         if not has_filters:
-            await store.cache_candidates(user_uuid, category, ordered_pool)
+            await store.cache_candidates(user_uuid, category, ordered_pool, index_version=idx.version)
         selected = ordered_pool[:size]
         has_next = len(ordered_pool) > size
     else:
@@ -373,7 +377,7 @@ async def get_recommendations(
             else pool
         )
         if freshly_scored and not has_filters:
-            await store.cache_candidates(user_uuid, category, ordered_pool)
+            await store.cache_candidates(user_uuid, category, ordered_pool, index_version=idx.version)
         start = page * size
         end = start + size
         selected = ordered_pool[start:end]

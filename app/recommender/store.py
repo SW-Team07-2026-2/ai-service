@@ -51,8 +51,12 @@ def make_dirty_users_key() -> str:
     return "rec:dirty_users"
 
 
-def make_candidate_cache_key(user_uuid: str, category: RecommendCategory) -> str:
-    return f"{{{user_uuid.strip()}}}:rec:cand:{category}"
+def make_candidate_cache_key(
+    user_uuid: str,
+    category: RecommendCategory,
+    index_version: int = 0,
+) -> str:
+    return f"{{{user_uuid.strip()}}}:rec:cand:v{index_version}:{category}"
 
 
 def make_candidate_lock_key(user_uuid: str, category: RecommendCategory) -> str:
@@ -124,10 +128,12 @@ async def pop_dirty_users(limit: int = 100) -> list[str]:
 async def get_cached_candidates(
     user_uuid: str,
     category: RecommendCategory,
+    *,
+    index_version: int = 0,
 ) -> list[dict[str, Any]] | None:
-    """F5 새로고침 방어용 Top-50 후보군 캐시 조회"""
+    """F5 새로고침 방어용 후보군 캐시 조회 (인덱스 버전별 자동 분리)"""
     try:
-        raw = await get_client().get(make_candidate_cache_key(user_uuid, category))
+        raw = await get_client().get(make_candidate_cache_key(user_uuid, category, index_version))
         if not raw:
             return None
         parsed = json.loads(raw)
@@ -141,11 +147,13 @@ async def cache_candidates(
     user_uuid: str,
     category: RecommendCategory,
     candidates: list[dict[str, Any]],
+    *,
+    index_version: int = 0,
 ) -> None:
-    """Top-50 후보군 Redis 캐싱"""
+    """후보군 Redis 캐싱 (인덱스 버전별 자동 분리)"""
     try:
         await get_client().set(
-            make_candidate_cache_key(user_uuid, category),
+            make_candidate_cache_key(user_uuid, category, index_version),
             json.dumps(candidates, ensure_ascii=False),
             ex=constant.REC_CANDIDATE_TTL,
         )
@@ -153,12 +161,12 @@ async def cache_candidates(
         logger.debug(f"[후보군 캐시 저장 실패] ({user_uuid}, {category}): {e}")
 
 
-async def invalidate_user_candidates(user_uuid: str) -> None:
+async def invalidate_user_candidates(user_uuid: str, *, index_version: int = 0) -> None:
     """강한 행동 발생 시 해당 유저의 전 카테고리 후보군 캐시를 즉시 무효화"""
     try:
         r = get_client()
         for cat in ALL_CATEGORIES:
-            await r.delete(make_candidate_cache_key(user_uuid, cat))
+            await r.delete(make_candidate_cache_key(user_uuid, cat, index_version))
     except Exception as e:
         logger.debug(f"[후보군 캐시 무효화 실패] ({user_uuid}): {e}")
 

@@ -237,13 +237,14 @@ def _format_action_result_prompt(
 
     if allow_retry:
         closing = (
-            "일부 단계가 실패했다. 오류 원인을 확인해 누락된 선행 단계(예: 탭 이동, 버튼 열기)를 "
-            "보완할 수 있다면 `control_ui`로 딱 1회만 수정 재시도하라. "
+            "일부 단계가 실패했다. 오류 원인을 확인해 누락된 선행 단계(예: 탭 이동, 버튼 열기, 검색어 조정)를 "
+            "보완할 수 있다면 `control_ui`로 수정 재시도하라 (최대 2회 재시도 가능). "
             "재시도가 불가능하거나 불필요하면 사용자에게 원인을 친절하고 간결하게 안내하라."
         )
     else:
         closing = (
             "위 실제 실행 결과를 바탕으로 사용자에게 간결하고 친절하게 마무리 안내를 해라. "
+            "반드시 위 '실행 내역'에 실제로 수행된 단계만 사실대로 안내하고, 실행 내역에 없는 동작(예: 장바구니 담기·옵션 변경·팔로우를 실제로 클릭하지 않았는데 완료했다고 말하는 것)을 절대 지어내지 마라. "
             "이미 완료되었거나 사용자가 중단한 작업을 다시 control_ui로 반복 실행하지 마라."
         )
 
@@ -270,7 +271,7 @@ async def stream_conversation_events(
         is_action_followup
         and action_result is not None
         and action_result.get("status") == "failed"
-        and int(action_result.get("attempt") or 1) < 2
+        and int(action_result.get("attempt") or 1) < constant.UI_RETRY_MAX_ATTEMPTS
     )
     message_text = str(message or "").strip()
     valid_attachments = [
@@ -315,10 +316,12 @@ async def stream_conversation_events(
             action_result, client_context, allow_retry=can_retry_ui
         )
     else:
+        cur_path = str((client_context or {}).get("current_path") or "").strip()
+        path_prefix = f"[시스템 참고: 현재 화면={cur_path}] " if cur_path else ""
         timed_text = (
-            f"[{format_model_time()}] {message_text}"
+            f"[{format_model_time()}] {path_prefix}{message_text}"
             if message_text
-            else f"[{format_model_time()}] 첨부된 파일을 확인하고 분석해 줘."
+            else f"[{format_model_time()}] {path_prefix}첨부된 파일을 확인하고 분석해 줘."
         )
     if is_action_followup and history_contents and history_contents[-1].role == "user":
         history_contents[-1].parts.append(types.Part(text=timed_text))

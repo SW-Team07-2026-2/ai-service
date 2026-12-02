@@ -75,6 +75,14 @@ CATALOG_TARGETS: dict[str, dict[str, Any]] = {
         "topic": "catalog",
         "desc": "아티스트 상세 페이지에서 팔로우/팔로잉 토글",
     },
+    "concert-session-select": {
+        "label": "공연 회차 선택 드롭다운",
+        "devices": ("pc", "mobile"),
+        "actions": ("click", "highlight"),
+        "safety": "safe",
+        "topic": "catalog",
+        "desc": "다회차 공연 상세 페이지에서 공연 회차(날짜/시간) 선택 드롭다운 열기 (열린 뒤 option:<회차명/날짜> 클릭)",
+    },
     "album-collection": {
         "label": "보유 음반 등록 버튼",
         "devices": ("pc", "mobile"),
@@ -151,9 +159,9 @@ CATALOG_GUIDE: str = (
     "• 굿즈(/goods): 종류(9개: 티셔츠, 아우터, 키링, 피크, 머플러, 스카프, 가방, 모자, 기타), 가격대(priceRange: 0~150,000원), '품절 제외'(excludeSoldOut) 토글만 존재 (지역·날짜·장르 없음). "
     "(참고: 필터 초기화 버튼은 아티스트·공연·앨범·굿즈 4개 탭 모두에 존재하지만, 적용된 필터가 1개 이상 활성화되었을 때만 화면에 표시됩니다. 필터가 없으면 이미 초기화된 상태입니다.) "
     "[상세 페이지 기능] 아티스트 상세(/artist/{id}): 소개·팔로우(artist-follow)·관련 공연/음반/굿즈 / "
-    "공연 상세(/concert/{id}): 일정·공연장·출연 라인업·유의사항·약관 확인, 다회차 공연 시 회차 선택, 예매 오픈 전 상태 새로고침, '예매하기' 버튼으로 공연 좌석 예매 진입, 이미 예매한 회차는 '예매 내역 보기' 및 입장 QR 바로 열기 지원 / "
-    "앨범 상세(/album/{id})·굿즈 상세(/goods/{id}): 보유 음반 등록(album-collection), 형태/옵션 선택(detail-primary-option, detail-option-select → option:<옵션명>), 수량 조절(detail-qty-plus / detail-qty-minus), 장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행 가능. "
-    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 가수 이름만 쓰지 말고 구체적인 상품명을 사용하세요. "
+    "공연 상세(/concert/{id}): 일정·공연장·출연 라인업·유의사항·약관 확인, 다회차 공연 시 회차 선택(concert-session-select → option:<회차/날짜>), 예매 오픈 전 상태 새로고침, '예매하기' 버튼으로 공연 좌석 예매 진입, 이미 예매한 회차는 '예매 내역 보기' 및 입장 QR 바로 열기 지원 / "
+    "앨범 상세(/album/{id})·굿즈 상세(/goods/{id}): 보유 음반 등록(album-collection), 형태/옵션 선택(detail-primary-option, detail-option-select → option:<옵션명>), 수량 조절(드롭다운이 아닌 '+'/`detail-qty-plus`, '-'/`detail-qty-minus` 반복 클릭 — 기본 1개이므로 N개면 `detail-qty-plus`를 N-1회 클릭), 장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행 가능. "
+    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 정확한 ID를 알고 있으면 `card:/artist/{id}`, `card:/concert/{id}`, `card:/album/{id}`, `card:/goods/{id}`를 우선 사용하고, 모르면 구체적인 상품명을 사용하세요. "
     "특정 상품·공연·아티스트 상세 페이지로 이동할 때는 해당 카테고리 탭(nav-goods, nav-concert 등) 클릭 → 검색(search-input) 또는 필터 적용 → 목록 카드(card:<구체적 이름>) 클릭 순서로 가상 마우스를 사용해 이동하세요. "
     "[공연 예매 주의] 공연 예매 기능은 정식 제공 중이지만, 공연 예매 페이지에서는 빠른 속도·편법 방지·보안을 위해 챗봇이 비활성화되므로 AI는 공연 상세 페이지 이동 및 절차 안내까지만 가능하고 실제 예매 화면 조작은 할 수 없습니다."
 )

@@ -25,6 +25,8 @@ jobs:
           LLM_MODEL: test
           GEMINI_API_KEY: test
           EXA_API_KEY: test
+          QDRANT_URL: https://localhost:6333
+          QDRANT_API_KEY: test
 
   deploy:
     needs: test

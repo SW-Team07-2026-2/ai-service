@@ -55,7 +55,7 @@ class ActionResultPayload(BaseModel):
     total_steps: int = Field(default=0, ge=0, le=20)
     details: list[str] = Field(default_factory=list)
     error: str | None = Field(default=None, max_length=300)
-    attempt: int = Field(default=1, ge=1, le=2)
+    attempt: int = Field(default=1, ge=1, le=3)
 
 
 class ChatRequest(BaseModel):

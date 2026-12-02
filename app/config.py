@@ -129,7 +129,8 @@ class Constants:
     CHAT_MAX_MESSAGE_LENGTH: int = 110  # 사용자 입력 메시지 최대 글자 수 (프론트 100자 + 여유분)
     CHAT_TTL: int = 60 * 60 * 6  # TTL (초)
     CHAT_INIT_LOCK_TTL_SECONDS: int = 5  # 첫인사 생성 분산 락 TTL (초)
-    AGENT_REQUEST_LIMIT: int = 6  # 요청당 모델 최대 호출 횟수
+    AGENT_REQUEST_LIMIT: int = 15  # 요청당 모델 최대 호출(깊은 생각/도구 라운드) 횟수
+    UI_RETRY_MAX_ATTEMPTS: int = 3  # UI 조작 최대 시도 횟수 (최초 1회 + 재시도 2회)
     TOOL_TIMEOUT_SECONDS: float = 15.0  # 도구 대기 시간 (초)
     TOOL_HISTORY_MAX_CHARS: int = 300  # 히스토리 저장 시 도구 결과 최대 길이
     LLM_TIMEOUT_MS: int = 25_000  # 모델 호출 타임아웃 (밀리초)

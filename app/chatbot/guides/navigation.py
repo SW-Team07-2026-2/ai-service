@@ -73,7 +73,7 @@ NAVIGATION_TARGETS: dict[str, dict[str, Any]] = {
         "actions": ("click", "highlight"),
         "safety": "safe",
         "topic": "navigation",
-        "desc": "PC 우측 상단 프로필 드롭다운 (마이페이지·장바구니·알림함·로그아웃)",
+        "desc": "PC 우측 상단 프로필 버튼 (마우스를 올리기만 해도 마이페이지·장바구니·알림함·로그아웃 메뉴가 펼쳐짐)",
     },
     "bgm-toggle": {
         "label": "BGM 플레이어(배경 음악)",
@@ -89,7 +89,7 @@ DEVICE_NAVIGATION_GUIDE: dict[str, str] = {
     "pc": (
         "[PC 화면 구조] "
         "상단 고정 헤더 좌측에 로고(nav-home)와 4개 카테고리 탭(아티스트 nav-artist, 공연 nav-concert, 앨범 nav-album, 굿즈 nav-goods)이 있습니다. "
-        "헤더 우측에는 BGM 플레이어(bgm-toggle)와 프로필 버튼(profile-menu)이 있으며, 프로필 버튼에 마우스를 올리거나 클릭하면 마이페이지(nav-mypage)·장바구니(nav-cart)·알림함(nav-alert)·로그아웃 메뉴가 펼쳐집니다. "
+        "헤더 우측에는 BGM 플레이어(bgm-toggle)와 프로필 버튼(profile-menu)이 있으며, 프로필 버튼에 마우스를 올리기만 해도(클릭 불필요) 마이페이지(nav-mypage)·장바구니(nav-cart)·알림함(nav-alert)·로그아웃 메뉴가 펼쳐집니다. "
         "각 카테고리 상단 옵션 바에서 검색창(search-input, 단축키 Ctrl/Cmd+K), 필터 토글(filter-toggle), 필터 초기화(filter-reset), 새로고침(content-refresh), 피드 탭을 사용할 수 있습니다. "
         "AI 챗봇은 화면 우측 하단 플로팅 패널에 위치합니다."
     ),
@@ -98,7 +98,8 @@ DEVICE_NAVIGATION_GUIDE: dict[str, str] = {
         "상단 헤더 좌측에 챗봇(좌측 패널 슬라이드), 중앙에 로고(맨 위로 스크롤), 우측에 알림함 종 아이콘(nav-alert, 우측 패널 슬라이드)이 있습니다. "
         "화면 하단 플로팅 알약형 네비게이션 바에 5개 탭(아티스트 nav-artist, 공연 nav-concert, 음반·LP nav-album, 굿즈 nav-goods, 마이페이지 nav-mypage)이 있으며, 화면을 좌우로 스와이프하거나 하단 바를 드래그해 카테고리를 전환할 수 있습니다. "
         "카테고리 내 검색·필터는 우측 하단 플로팅 옵션 바와 전체 화면 필터 오버레이로 조작합니다. "
-        "장바구니나 마이페이지 하위 메뉴로 이동할 때는 하단 마이페이지 탭(nav-mypage)을 클릭한 뒤 장바구니(nav-cart) 또는 각 하위 메뉴(mypage-menu-*)를 클릭하세요."
+        "장바구니나 마이페이지 하위 메뉴로 이동할 때는 하단 마이페이지 탭(nav-mypage)을 클릭한 뒤 장바구니(nav-cart) 또는 각 하위 메뉴(mypage-menu-*)를 클릭하세요. "
+        "마이페이지 하위 메뉴에서 나오려면 뒤로가기(mypage-back), 알림함 패널을 닫으려면 닫기(alert-close)를 사용합니다."
     ),
 }
 

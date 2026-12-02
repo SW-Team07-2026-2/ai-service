@@ -147,9 +147,9 @@ class Constants:
     REC_TEXT_EMBED_DIM: int = 768
     REC_EMBED_DIM: int = 128
     REC_CANDIDATE_POOL_SIZE: int = 50
-    REC_CANDIDATE_TTL: int = 60 * 10  # 후보군 캐시 TTL (10분)
+    REC_CANDIDATE_TTL: int = 60 * 2  # 후보군 캐시 TTL (2분)
     REC_CANDIDATE_LOCK_TTL_SECONDS: int = 5  # F5 Cache Stampede 분산 락 TTL
-    REC_POPULAR_CACHE_TTL: int = 60 * 3  # 인기 목록 캐시 TTL (3분)
+    REC_POPULAR_CACHE_TTL: int = 30  # 인기 목록 캐시 TTL (30초)
     REC_QUERY_CACHE_TTL: int = 60 * 30  # 시맨틱 검색 쿼리 임베딩 캐시 TTL (30분)
     REC_USER_TASTE_TTL: int = 60 * 60 * 24  # 유저 취향 Redis 캐시 TTL (24시간)
     REC_WRITEBACK_INTERVAL_SECONDS: int = 60 * 15  # Write-Back DB 백업 주기 (15분)

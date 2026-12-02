@@ -35,7 +35,7 @@ LOG_MODE=
 | :--- | :--- | :--- |
 | **`ENVIRONMENT`** | `dev` / `prod` | 실행 환경. `dev` 포함 시 Swagger(`/docs`, `/redoc`) 활성화, `prod` 포함 시 비활성화. |
 | **`CORS_ORIGINS`** | `https://indig.co.kr` | 허용할 프론트엔드 Origin 목록 (쉼표 구분). |
-| **`REDIS_URL`** | `redis://localhost:6379/0` | 챗봇 대화 기록, 장기 기억 캐시, 추천 인덱스 스냅샷 및 트렌드 저장용 Redis 주소. |
+| **`REDIS_URL`** | `redis://localhost:6379/0` | 챗봇 대화 기록·장기 기억 캐시, 추천 유저 취향 캐시·버전별 후보 캐시·실시간 트렌드 저장용 Redis 주소. |
 | **`BACKEND_URL`** | `http://gateway:8080` | 메인 백엔드(Gateway) 베이스 URL. |
 | **`LLM_MODEL`** | `gemini-3.1-flash-lite-preview` | 챗봇 응답 생성에 사용할 Gemini 모델 식별자 (`google-genai` SDK 형식). |
 | **`GEMINI_API_KEY`** | `AIzaSy...` | Gemini 텍스트·멀티모달 대화 및 추천 임베딩(`gemini-embedding-001`) 호출용 API 키. |

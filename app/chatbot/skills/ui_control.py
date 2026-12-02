@@ -62,9 +62,10 @@ def control_ui(steps: list[UiActionStep]) -> dict:
     모든 화면 이동과 조작은 반드시 실제 화면의 탭·버튼·카드·메뉴를 가상 마우스로 클릭해 수행하라.
     반드시 get_service_guide로 현재 기기에서 사용 가능한 target을 확인한 뒤 호출하라.
     [필수] 현재 페이지(current_path)가 대상 상품·공연·아티스트의 카테고리와 다르면(예: 지금 /album인데 굿즈를 찾으려 할 때), 검색(search-input)이나 카드 클릭 전에 반드시 첫 단계로 대상 카테고리 탭(nav-goods, nav-concert, nav-album, nav-artist)을 클릭하라!
-    [필수] '장바구니에 담아줘', '팔로우해줘', '옵션/회차 바꿔줘'처럼 상세 페이지 진입 후 추가 조작이 필요한 요청은 상세 진입에서 멈추지 말고, 반드시 한 번의 control_ui 호출의 steps 배열 안에 끝까지 모든 단계(예: nav-album → search-input → card:/album/12 → detail-primary-option → option:CD → detail-add-cart)를 이어서 넣어라!
+    [필수] '장바구니에 담아줘', '팔로우해줘', '옵션 바꿔줘'처럼 상세 페이지 진입 후 추가 조작이 필요한 요청은 상세 진입에서 멈추지 말고, 반드시 한 번의 control_ui 호출의 steps 배열 안에 끝까지 모든 단계(예: nav-album → search-input → card:/album/12 → detail-primary-option → option:CD → detail-add-cart)를 이어서 넣어라!
+    [필수] 사용자가 앨범 형태(CD, LP, 카세트)나 굿즈 옵션(L, M 등)을 언급했으면 상세 페이지 기본값이 다른 형태(또는 품절)일 수 있으므로, 수량·장바구니 담기 전에 반드시 `detail-primary-option` → `option:CD`(또는 `detail-option-select` → `option:L`) 선택 단계를 먼저 넣어라!
     [필수] 수량 변경은 드롭다운(option:3 등)이 아니라 '+' 버튼(`detail-qty-plus`)과 '-' 버튼(`detail-qty-minus`)을 필요한 횟수만큼 반복 클릭해야 한다 (기본 수량은 1개이므로 3개로 맞추려면 `click detail-qty-plus`를 2번 연속 steps에 넣어라).
-    목록 카드 클릭은 ID를 알면 'card:/goods/<id>'처럼 정확한 경로를 우선 사용하고, 모르면 'card:<키워드>'를 사용하라. 필터 칩/피드 탭 클릭은 'chip:<라벨>', 옵션·공연 회차 선택은 'option:<라벨>'을 사용할 수 있다.
+    목록 카드 클릭은 ID를 알면 'card:/goods/<id>'처럼 정확한 경로를 우선 사용하고, 모르면 'card:<키워드>'를 사용하라. 필터 칩/피드 탭 클릭은 'chip:<라벨>', 앨범·굿즈 옵션 선택은 'option:<라벨>'을 사용할 수 있다.
     결제 확정(checkout-pay-btn), 전체 비우기(cart-clear-all), 로그아웃(mypage-logout) 같은 민감한 작업은 절대 click하지 말고 highlight로만 안내하라.
     공연 예매 페이지(/booking/*)는 속도·편법 방지·보안을 위해 챗봇이 비활성화되어 있으므로 조작할 수 없다(공연 상세 페이지 진입까지만 가능).
     """

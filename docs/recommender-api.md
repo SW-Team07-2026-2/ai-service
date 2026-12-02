@@ -14,7 +14,7 @@
 | :--- | :--- | :---: | :--- |
 | **`GET`** | `/api/recommender/status` | 공개 | 추천 인덱스 준비 상태 확인 |
 | **`GET`** | `/api/recommender/{tab}` | 로그인 | 로그인 유저 개인화 추천 목록 (`추천` 피드) |
-| **`GET`** | `/api/recommender/popular/{tab}` | 공개 | 비로그인/공통 인기 목록 (`인기` 피드 · 비로그인 `추천` 폴백) |
+| **`GET`** | `/api/recommender/popular/{tab}` | 공개 | 전체 인기 목록 (`인기` 피드 — 내 취향과 무관한 공통 실시간 인기순) |
 | **`GET`** | `/api/recommender/similar/{target_type}/{item_id}` | 공개(로그인 선택) | 상세 페이지 하단 비슷한 아이템 가로레일 |
 | **`GET`** | `/api/recommender/onboarding/similar` | 공개 | 회원가입 온보딩(`/welcome`) 유사 아티스트 추가 추천 |
 | **`POST`** | `/api/recommender/semantic-search` | 공개(로그인 선택) | 자연어 기반 시맨틱 검색 |
@@ -24,12 +24,12 @@
 
 | Method | Endpoint | 호출 시점 / 용도 |
 | :--- | :--- | :--- |
-| **`GET`** | `/api/recommender/admin/status` | 카테고리별 인덱싱 건수, 스냅샷 버전, 마지막 동기화·백업 시각 조회 |
-| **`POST`** | `/api/recommender/admin/sync` | 전체 카탈로그·공연 즉시 증분 재동기화 |
-| **`POST`** | `/api/recommender/admin/items/{target_type}/{item_id}/upsert` | Studio에서 아이템 등록·수정 승인 직후 단건 즉시 반영 |
-| **`DELETE`** | `/api/recommender/admin/items/{target_type}/{item_id}` | Studio에서 아이템 삭제·비공개 직후 인덱스에서 즉시 제거 |
-| **`POST`** | `/api/recommender/admin/train` | 서버 내부 NumPy BPR 자체 학습 실행 및 Redis 스냅샷 자동 갱신·전파 (`?epochs=20&lr=0.05&alpha=0.55`) |
-| **`POST`** | `/api/recommender/admin/reload-artifact` | Redis 중앙 스냅샷 강제 무중단 핫 리로드 |
+| **`GET`** | `/api/recommender/admin/status` | 카테고리별 인덱싱 건수, Qdrant 저장소 상태, 인덱스 버전, 마지막 동기화·백업 시각 조회 |
+| **`POST`** | `/api/recommender/admin/sync` | 전체 카탈로그·공연 즉시 증분 재동기화 (변경분 임베딩 + 잔여 포인트 자동 정리) |
+| **`POST`** | `/api/recommender/admin/items/{target_type}/{item_id}/upsert` | Studio에서 아이템 등록·수정 직후 단건 즉시 임베딩 및 Qdrant 반영 |
+| **`DELETE`** | `/api/recommender/admin/items/{target_type}/{item_id}` | Studio에서 아이템 삭제·비공개 직후 Qdrant 및 인덱스에서 즉시 제거 |
+| **`POST`** | `/api/recommender/admin/train` | 실 행동 메트릭(`/ingest/metrics`) 기반 NumPy BPR 자체 학습 실행 및 Qdrant 벡터 갱신·전파 (`?epochs=20&lr=0.05&alpha=0.55`) |
+| **`POST`** | `/api/recommender/admin/reload-artifact` | Qdrant 중앙 컬렉션 강제 무중단 핫 리로드 |
 | **`POST`** | `/api/recommender/admin/flush-writeback` | Redis dirty 유저 취향 벡터 즉시 백엔드 DB 백업 |
 | **`POST`** | `/api/recommender/admin/cache/clear` | 전 카테고리 인기 목록 캐시 즉시 초기화 |
 
@@ -107,7 +107,7 @@
 | :--- | :--- | :--- |
 | `GET /api/catalog/**`, `GET /api/concerts` | 1시간 주기 카탈로그·공연 증분 동기화 | 공개 |
 | `GET /ingest/metrics?from=...&to=...&limit=1000` | BPR 자체 학습용 전 회원 행동 메트릭 커서 전량 수집 | HMAC (`ingest.member-keys.*`) |
-| `GET /ingest/members/{userId}/metrics?limit=100` | 유저 행동 메트릭 5분 주기 동기화 | HMAC (`ingest.member-keys.*`) |
+| `GET /ingest/members/{userId}/metrics?limit=100` | 유저 행동 메트릭 15초 주기 동기화 | HMAC (`ingest.member-keys.*`) |
 | `GET`/`PUT /ingest/members/{userId}/embedding` | 유저 취향 벡터 복구 · 15분 주기 백업 | HMAC (`ingest.member-keys.*`) |
 
 > **HMAC 헤더**: `X-Ingest-Key-Id`, `X-Ingest-Timestamp`, `X-Ingest-Nonce`, `X-Ingest-Signature`  

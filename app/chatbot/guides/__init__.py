@@ -117,7 +117,7 @@ def get_service_guide_payload(
         "dynamic_targets": [
             "card:/<카테고리>/<id> 또는 card:<키워드> (목록에서 정확한 상세 경로 또는 키워드 카드 클릭, 예: card:/artist/7, card:/goods/45, card:한로로, card:first)",
             "chip:<라벨> (열린 필터 칩 또는 피드 탭 클릭, 예: chip:인디록, chip:서울, chip:인기)",
-            "option:<라벨> (열린 드롭다운 옵션·공연 회차 클릭, 예: option:L, option:LP, option:2회차)",
+            "option:<라벨> (열린 앨범·굿즈 드롭다운 옵션 클릭, 예: option:L, option:LP)",
         ],
     }
 

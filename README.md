@@ -12,3 +12,8 @@
 ## 배포
 
 - [배포 가이드 (docs/deploy.md)](docs/deploy.md)
+
+## 상세 동작 명세
+
+- [AI 챗봇(딘디) 상세 작동 명세서 (docs/about_chatbot.md)](docs/about_chatbot.md)
+- [AI 추천 서비스 상세 작동 명세서 (docs/about_recommender.md)](docs/about_recommender.md)

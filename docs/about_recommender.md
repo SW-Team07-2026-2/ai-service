@@ -105,22 +105,22 @@ flowchart LR
      $$\mathbf{v}_{\text{rec}} = \text{L2Norm}\!\left(\alpha \cdot \mathbf{v}_{\text{text\_proj}} + (1 - \alpha) \cdot \mathbf{v}_{\text{behav}}\right) \quad (\text{기본 } \alpha = 0.55)$$
    - 행동 데이터가 아직 없는 신규(Cold) 아이템도 `text_proj`를 유지해 품질 저하 방지.
 4. **배포 전파**: 갱신된 128d `rec` 벡터를 Qdrant에 Upsert → 최근 메트릭으로 글로벌 트렌드 갱신 → `rec:index:version` 증가 → 인기 캐시 초기화 → 버전별 후보 캐시 자동 무효화.
-5. **Studio 응답 JSON 예시**:
+5. **Studio 실제 학습 응답 예시 (`POST /api/recommender/admin/train?epochs=100&lr=0.05&alpha=0.4`)**:
    ```json
    {
      "ok": true,
-     "index_version": 37,
-     "elapsed_ms": 412.5,
-     "num_items": 100,
-     "epochs": 20,
-     "final_loss": 0.1842,
-     "alpha": 0.55,
+     "index_version": 78,
+     "elapsed_ms": 4769.9,
+     "num_items": 2310,
+     "epochs": 100,
+     "final_loss": 0.0008,
+     "alpha": 0.4,
      "data_source": "real_metrics",
-     "metrics_count": 1219,
-     "real_users": 38,
-     "training_triples": 842,
-     "hit_rate_at_10": 0.7895,
-     "ndcg_at_10": 0.5412
+     "metrics_count": 1669,
+     "real_users": 9,
+     "training_triples": 589,
+     "hit_rate_at_10": 0.1111,
+     "ndcg_at_10": 0.0351
    }
    ```
 

@@ -252,7 +252,7 @@ $$\text{HR@10} = \frac{1}{|\mathcal{E}|}\sum_{(u, i^*) \in \mathcal{E}} \mathbb{
 | --- | :---: | --- |
 | **인메모리 NumPy 벡터 검색** | $O(N \cdot D_r)$ | $N=2,000$ 기준 `rec_matrix` $\approx 1.0\text{MB}$, 내적 연산 **< 1ms** |
 | **Qdrant Cloud HNSW 검색** | $O(\log N \cdot D_r)$ | AWS Seoul(`ap-northeast-2`) 실측 왕복 **~9.6–11.4ms** |
-| **Pure NumPy BPR-MF 학습** | $O(E \cdot T \cdot D_r)$ | 운영 실측($N=603, T=421, E=20$): **2.75s**, `final_loss=0.0072` |
+| **Pure NumPy BPR-MF 학습** | $O(E \cdot T \cdot D_r)$ | 운영 실측($N=2,310, T=589, E=100, \alpha=0.4$): **4.77s (`4769.9ms`)**, `final_loss=0.0008`, `HR@10=0.1111`, `NDCG@10=0.0351` |
 | **인메모리 전체 행렬 점유량** | $O(N(D_t + D_r))$ | $N=10,000$ 기준 `float32` $\approx 35.8\text{MB}$ (경량 컨테이너 수용 가능) |
 
 ### 9-2. 현재 한계 및 향후 고도화 로드맵

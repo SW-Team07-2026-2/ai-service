@@ -1,6 +1,6 @@
 # INDIG AI 챗봇 (딘디) 상세 작동 명세서
 
-INDIG 플랫폼의 AI 챗봇 **딘디**의 전체 작동 파이프라인, 11개 도구(스킬)별 입력 인수·반환값 명세, PC/모바일 화면 제어 구조, 깊은 생각(Thinking)·재시도·오류 복구 시나리오를 코드 기준으로 정리한 기술 문서입니다.
+INDIG 플랫폼의 AI 챗봇 **딘디**의 전체 작동 파이프라인, 10종 스킬(+ 내부 종료 훅 1종)별 입력 인수·반환값 명세, PC/모바일 화면 제어 구조, 깊은 생각(Thinking)·재시도·오류 복구 시나리오를 코드 기준으로 정리한 기술 문서입니다.
 
 ---
 
@@ -8,7 +8,7 @@ INDIG 플랫폼의 AI 챗봇 **딘디**의 전체 작동 파이프라인, 11개 
 
 ```mermaid
 flowchart TD
-    U["사용자 메시지 + 첨부파일 + clientContext\n(device, current_path, feed_mode, bgm_playing, cart_count)"] --> API["POST /api/chatbot/chat (SSE)"]
+    U["사용자 메시지 + 첨부파일 + client_context\n(nickname, device, current_path, chat_presentation, feed_mode, bgm_playing, cart_count)"] --> API["POST /api/chatbot/chat (SSE)"]
     API --> AUTH["JWT 쿠키(AT) 검증\nGET /api/auth/me -> user_uuid, nickname"]
     AUTH --> HIST["단기 기억 로드\nRedis {uuid}:chat (최근 40건, TTL 6h)"]
     HIST --> SYS["시스템 프롬프트 동적 조립\n<core_rules> + <user_profile> + <user_memory>(LTM 최대 50건)"]
@@ -30,11 +30,12 @@ flowchart TD
 
 | 항목 | 설정값 | 설명 |
 | :--- | :--- | :--- |
-| **LLM 모델** | `setting.LLM_MODEL` (`gemini-3.1-flash-lite`) | Google GenAI SDK 비동기 스트리밍 (`max_output_tokens=4096`) |
+| **LLM 모델** | `setting.LLM_MODEL` (`gemini-3.1-flash-lite-preview` 등) | Google GenAI SDK 비동기 스트리밍 (`max_output_tokens=4096`) |
 | **깊은 생각 (Thinking)** | `LLM_THINKING_LEVEL = "MEDIUM"`, `include_thoughts=True` | 사고 요약을 SSE `status` 이벤트로 실시간 전송. UI 완료 후 단순 마무리 응답은 `LOW`로 단축 |
 | **최대 라운드 (깊은 생각+도구)** | `AGENT_REQUEST_LIMIT = 15` | 1회 사용자 질문당 최대 15라운드까지 생각·도구 호출 반복 가능 |
 | **도구 실행 타임아웃** | `TOOL_TIMEOUT_SECONDS = 15.0`초 | 복수 도구 호출 시 `asyncio.gather`로 병렬 실행 |
 | **LLM 호출 타임아웃/재시도** | `LLM_TIMEOUT_MS = 25,000ms`, `LLM_RETRY_ATTEMPTS = 2` | SDK 레벨 일시 오류 자동 재시도 |
+| **입력/도구결과 길이 제한** | `CHAT_MAX_MESSAGE_LENGTH = 110`, `TOOL_HISTORY_MAX_CHARS = 300` | 사용자 질문 최대 110자 제한, 이전 턴 도구 호출 결과 300자 초과 시 자동 요약·절단 |
 | **UI 조작 자동 재시도** | `UI_RETRY_MAX_ATTEMPTS = 3` (최초 1회 + 재시도 2회) | 프론트 `aiUiDriver` 실패 시 오류 원인을 서버에 보고해 최대 2회 수정 재시도 |
 | **단기 기억 (STM)** | `CHAT_MAX = 40`건, `CHAT_TTL = 6시간` | Redis List 보관. 40건 초과 시 `<history_notice>` 주입해 이전 기억 단정 방지 |
 | **장기 기억 (LTM)** | `LTM_MAX = 50`건, 건당 최대 `50자`, Redis TTL `6시간` | 백엔드 DB 영구 보관 + Redis ZSET FIFO 큐 캐싱 (대화 초기화 후에도 유지) |
@@ -42,7 +43,7 @@ flowchart TD
 
 ---
 
-## 2. 사용 가능한 스킬(도구) 전체 명세 (11종)
+## 2. 사용 가능한 스킬(도구) 전체 명세 (10종 + 내부 보조 1종)
 
 모든 스킬은 `app/chatbot/skills/` 아래에 구현되어 있으며 `@skill("상태 메시지")` 데코레이터로 `agent.TOOLS`에 자동 등록됩니다.
 
@@ -54,7 +55,7 @@ flowchart TD
   | 인수 | 타입 | 기본값 | 허용값 |
   | :--- | :--- | :--- | :--- |
   | `topic` | `GuideTopic` | `"overview"` | `"overview"`, `"navigation"`, `"catalog"`, `"mypage"`, `"cart_booking"`, `"bgm_chat"`, `"all"` |
-- **내부 동작**: 현재 요청의 `clientContext`에서 `device`(`pc`/`mobile`), `current_path`, `chat_presentation`, `bgm_playing`, `cart_count`를 읽어 **현재 기기에 해당하는 화면 구조 설명과 조작 가능한 `ui_targets`만 필터링**해 반환합니다.
+- **내부 동작**: 현재 요청의 `client_context`에서 `device`(`pc`/`mobile`), `current_path`, `chat_presentation`, `bgm_playing`, `cart_count`를 읽어 **현재 기기에 해당하는 화면 구조 설명과 조작 가능한 `ui_targets`만 필터링**해 반환합니다.
 - **반환 데이터 예시**:
   ```json
   {
@@ -186,11 +187,13 @@ flowchart TD
   ```json
   {
     "category": "concert",
-    "applied_filters": {"from": "2026-12-02", "to": "2026-12-09", "region": "SEOUL"},
-    "total_returned": 3,
-    "items": [
-      {"id": 10, "title": "현대카드 Curated 110, ADOY", "startsAt": "2026-12-20T17:00:00", "saleStatus": "ON_SALE"}
-    ]
+    "applied_params": {"from": "2026-12-02", "to": "2026-12-09", "region": "SEOUL"},
+    "count": 3,
+    "data": {
+      "items": [
+        {"id": 10, "title": "현대카드 Curated 110, ADOY", "startsAt": "2026-12-20T17:00:00", "saleStatus": "ON_SALE"}
+      ]
+    }
   }
   ```
 
@@ -228,7 +231,7 @@ flowchart TD
 ---
 
 ### ⑥ `get_my_activity` — 로그인 사용자의 개인 활동 실시간 조회
-- **상태 메시지**: `"내 활동 정보를 불러오고 있어요"`
+- **상태 메시지**: `"내 활동 정보를 확인하고 있어요"`
 - **입력 인수**:
   | 인수 | 타입 | 허용값 & 백엔드 매핑 |
   | :--- | :--- | :--- |
@@ -255,7 +258,7 @@ flowchart TD
 - **입력 인수**:
   | 인수 | 타입 | 설명 |
   | :--- | :--- | :--- |
-  | `information` | `str` | 호칭 요청(`"서준원 행님"`), 답변 스타일, 좋아하는 밴드·장르·지역 등 핵심 50자 이내 |
+  | `information` | `str` | ① 취향·소비 성향(밴드·장르·지역 등), ② 직접 요청한 호칭·답변 스타일(`"서준원 행님"`, 짧게 답하기 등), ③ AI 판단 상 향후 모든 대화에 지속 도움이 되는 일반 정보·상황 (50자 이내) |
 - **내부 동작**: `asyncio.create_task(add_user_memory(...))`로 백그라운드 저장 (응답 지연 없음). 백엔드 DB(`POST /api/members/me/chat-history`) 저장이 성공한 경우에만 Redis ZSET(`{uuid}:ltm`, 최대 50건 FIFO)에 반영.
 - **반환 데이터**:
   `"장기 기억에 성공적으로 보관했습니다. 사용자가 직접 기억이나 답변 스타일 변경을 요청했다면 자연스럽게 반영하겠다고 답하고, 그렇지 않다면 저장 사실을 굳이 언급하지 말고 대화를 이어가세요."`

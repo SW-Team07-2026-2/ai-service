@@ -1,7 +1,6 @@
 # INDIG AI 챗봇("딘디") 심화 기술 문서 (Technical Whitepaper)
 
-> **대상 독자**: 백엔드·프론트엔드·AI 엔지니어, 기술 리뷰어 및 학계(교수진)  
-> **기준 코드베이스**: `ai_server/app/chatbot/*`, `ai_server/app/config.py`, `frontend/src/lib/common/logic/aiUiDriver.svelte.ts`  
+> **기준 코드베이스**: `ai_server/app/chatbot/*`, `ai_server/app/config.py`, `frontend/src/lib/layout/1_app_shell/part/chat_bot/logic/aiUiDriver.svelte.ts`  
 > **문서 목적**: INDIG AI 어시스턴트 **딘디(Dindee)**의 전체 시스템 아키텍처, ReAct 에이전트 오케스트레이션, 2-Phase UI 자동화 프로토콜, 계층적 메모리 설계, 멀티모달 파이프라인 및 보안·장애 격리 메커니즘을 구현 코드 수준으로 상세히 기술한다.
 
 ---
@@ -54,7 +53,7 @@ flowchart TD
         Rec["Recommender Engine (Qdrant + NumPy Dual Vector)"]
     end
 
-    UI -->|"POST /api/chat (SSE)"| API
+    UI -->|"POST /api/chatbot/chat (SSE)"| API
     API -->|"Cookie/JWT Verify"| Auth
     API --> Conv
     Conv --> Agent
@@ -70,7 +69,7 @@ flowchart TD
     Skills --> Exa
     Conv -->|"SSE: action (control_ui / bgm)"| UI
     UI --> Driver
-    Driver -->|"POST /api/chat (action_result)"| API
+    Driver -->|"POST /api/chatbot/chat (action_result)"| API
 ```
 
 ### 2-2. ReAct + 2-Phase UI 자동화 시퀀스
@@ -86,7 +85,7 @@ sequenceDiagram
     participant T as Domain Skills
     participant R as Redis (STM)
 
-    U->>S: POST /api/chat (message, client_context)
+    U->>S: POST /api/chatbot/chat (message, client_context)
     S->>R: get_raw_chat_history({uid}:chat)
     S->>S: build_system_instruction(profile + LTM + KST)
 
@@ -98,10 +97,10 @@ sequenceDiagram
             T-->>S: tool_results
             alt control_ui 포함 시 (2-Phase Handoff)
                 S->>R: save_pending_action_turn(user + tools)
-                S-->>U: SSE event: action(steps) + done(awaiting_action_result=true)
+                S-->>U: SSE event: action(steps) + done(status=awaiting_client_action)
             end
         else 텍스트 응답 완료
-            G-->>S: text chunks -> SSE delta
+            G-->>S: text chunks -> SSE text_delta
             S->>R: save_turn_history(user + tools + bot)
             S-->>U: SSE done
         end
@@ -110,11 +109,11 @@ sequenceDiagram
     Note over U,D: 2-Phase UI 실행 (Handoff 발생 시)
     U->>D: runUiActions(steps)
     D-->>U: action_result(status, completed_steps, details, error)
-    U->>S: POST /api/chat (action_result, retry_count)
-    S->>G: 실행 결과 보고 (실패 & retry < 2면 보완 재시도 허용)
+    U->>S: POST /api/chatbot/chat (action_result, attempt)
+    S->>G: 실행 결과 보고 (실패 & attempt < 3이면 보완 재시도 허용)
     G-->>S: 실제 수행 내역 기반 마무리 응답
     S->>R: save_action_followup(bot)
-    S-->>U: SSE delta + done
+    S-->>U: SSE text_delta + done
 ```
 
 ---
@@ -124,7 +123,7 @@ sequenceDiagram
 | 계층 | 기술 / 라이브러리 | 활용 방식 및 선정 근거 |
 | --- | --- | --- |
 | **API & Concurrency** | Python 3.13, FastAPI, Uvicorn, `httpx.AsyncClient` | 비동기 이벤트 루프 기반 SSE 동시 스트리밍 및 백엔드/외부 API 병렬 I/O(`asyncio.gather`) 처리 |
-| **LLM & Reasoning** | `google-genai` SDK (`gemini-2.5-flash` 계열, `ThinkingLevel.MEDIUM`) | Native Function Calling, 멀티모달 File API, 스트리밍 Thought 추출 지원으로 복잡한 다단계 UI/검색 계획 수립 |
+| **LLM & Reasoning** | `google-genai` SDK (`setting.LLM_MODEL`: `gemini-3.1-flash-lite-preview` 등 Gemini Thinking 모델, `ThinkingLevel.MEDIUM`) | Native Function Calling, 멀티모달 File API, 스트리밍 Thought 추출 지원으로 복잡한 다단계 UI/검색 계획 수립 |
 | **Web Grounding** | `exa-py` (Exa AI Search API, Lazy Singleton) | INDIG 내부 DB에 없는 외부 최신 음악 뉴스·해외 페스티벌·아티스트 근황 보완 검색 |
 | **Session & Cache** | Redis (`redis.asyncio`, Cluster Hash-Tag `{user_uuid}`) | 단기 대화(`List`), 장기 기억(`ZSET`), 분산 락(`SET NX EX`)을 단일 슬롯에 배치해 Redis Cluster 환경의 멀티키 트랜잭션(`PIPELINE`) 오류(`CROSSSLOT`)를 방지 |
 | **Config & Validation** | Pydantic v2, `pydantic-settings` | 환경 변수 기동 시점 검증(Fail-Fast), API 요청·도구 스키마 직렬화 |
@@ -166,14 +165,14 @@ sequenceDiagram
 
 | 스킬명 | 구현 모듈 | 연동 백엔드 / 엔진 | 핵심 역할 및 설계 포인트 |
 | --- | --- | --- | --- |
-| `semantic_search_catalog` | `skills/catalog.py` | Recommender Dual-Vector (`0.70 text + 0.30 rec`) | "비 오는 날 듣기 좋은 몽환적인 밴드" 같은 자연어·감성 기반 크로스 카테고리 탐색 |
+| `semantic_search_catalog` | `skills/catalog.py` | Recommender Hybrid Two-Stage (`0.75 text + 0.25 behav + 0.10 user`) | "비 오는 날 듣기 좋은 몽환적인 밴드" 같은 자연어·감성 기반 크로스 카테고리 탐색 |
 | `filter_catalog` | `skills/user_activity.py` | `/api/catalog/search/{artists\|albums\|goods}`, `/api/concerts(/search)` | 날짜·지역·장르·포맷·가격·품절 제외 등 구조화 조건의 정확한 DB 조회 (`filter_codes.py`로 한국어→코드 정규화, v3-3 앨범 단위 검색 적용) |
 | `get_catalog_detail` | `skills/user_activity.py` | `/api/catalog/{artists\|albums\|products}/{id}`, `/api/concerts/{id}` | 실시간 재고·옵션·수록곡·라인업·유의사항 조회. 아티스트는 상세+공연 목록 병렬 병합, 앨범은 상품+소속 앨범 병합(디지털 전용/굿즈 충돌 시 `/albums/{id}` 폴백) |
 | `get_my_activity` | `skills/user_activity.py` | `/api/members/{follows\|collections\|notifications}`, `/api/cart`, `/api/catalog/orders`, `/api/concerts/bookings` | 로그인 사용자의 팔로우·장바구니·보유 음반·주문/예매 내역 실시간 조회 (이미지 URL 제거·장문 보존 `_compact_payload`로 토큰 절감) |
 | `get_service_guide` | `skills/service_guide.py` | 로컬 구조화 가이드 (`guides/*`) | PC/모바일 기기별 화면 구조, 버튼 위치, 필터 코드, UI 조작 타겟 목록 반환 |
 | `control_ui` | `skills/ui_control.py` | Frontend `aiUiDriver` (2-Phase SSE Handoff) | 페이지 이동, 검색, 필터 적용, 카드 클릭, 옵션·수량 선택, 장바구니 담기, 팔로우, 보유 음반 등록 등 최대 12단계 자동 실행 |
-| `control_bgm` | `skills/media_bgm.py` | Frontend BGM Player (SSE `action`) | 서비스 배경음악 재생(`play`) / 정지(`stop`) |
-| `update_long_term_memory` | `skills/memory_skill.py` | `memory.py` (Backend DB + Redis ZSET) | 호칭, 답변 스타일, 선호 아티스트/장르/지역 등 지속 선호 정보 영구 저장 (50자 제한) |
+| `control_bgm` | `skills/media_bgm.py` | Frontend BGM Player (SSE `action`) | 서비스 배경음악 재생(`start` → `start_bgm`) / 정지(`stop` → `stop_bgm`) |
+| `update_long_term_memory` | `skills/memory_skill.py` | `memory.py` (Backend DB + Redis ZSET) | 취향·소비 성향, 대화 스타일·호칭 요청, 향후 대화에 지속 도움이 되는 정보·상황 영구 저장 (50자 제한) |
 | `read_previous_attachment` | `skills/attachment.py` | Gemini File API (별도 멀티모달 호출) | 슬라이딩 윈도우 밖으로 밀려난 과거 턴 첨부파일(PDF·이미지)의 `file_uri`를 재열람해 정밀 분석 |
 | `web_search` | `skills/search_web.py` | Exa AI Search API | 내부 카탈로그에 없는 외부 최신 정보·아티스트 뉴스 검색 |
 
@@ -231,7 +230,7 @@ sequenceDiagram
 
 ## 8. 멀티모달 첨부파일 처리 파이프라인
 
-1. **업로드 (`uploader.py`)**: 최대 `20MB` 제한 및 허용 MIME 타입(이미지·PDF·텍스트) 검증 후 Google Gemini File API에 업로드하고 `file_uri`를 반환한다.
+1. **업로드 (`uploader.py`)**: 최대 `20MB` 제한 및 허용 MIME 타입(이미지·텍스트/코드/PDF/마크다운/CSV/TSV 등 문서·오디오·비디오) 검증 후 Google Gemini File API에 업로드하고 `file_uri`를 반환한다.
 2. **SSRF / 임의 URI 차단**: 채팅 요청에 포함된 `file_uri`는 반드시 `https://generativelanguage.googleapis.com/` 접두사로 시작하는지 검증(`ALLOWED_GEMINI_FILE_URI_PREFIX`)해 외부 임의 URL 주입을 차단한다.
 3. **슬라이딩 윈도우 토큰 최적화 (`HISTORY_ATTACHMENT_TURNS = 2`)**:
    - 최근 2개 유저 턴의 첨부파일만 Gemini `Part.from_uri`(실제 멀티모달 데이터)로 재전송하고, 그보다 오래된 턴의 파일은 `[첨부파일: {file_name}]` 텍스트 플레이스홀더로 자동 치환해 입력 토큰 비용과 지연을 절감한다.

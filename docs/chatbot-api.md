@@ -1,7 +1,7 @@
 # INDIG AI Service - 챗봇 API 명세서
 
 - **인증**: 모든 `/api/chatbot/**` 요청은 로그인 필수 (`AT` 쿠키 또는 `Authorization: Bearer <token>` 헤더).
-- **에러**: 비로그인·토큰 만료 `401`, 입력값 오류 `400`, Redis 연결 불가 `503`.
+- **에러**: 비로그인·토큰 만료 `401`, 입력값 오류 `400`, 첨부파일 용량(20MB) 초과 `413`, 외부 연동(Gemini 업로드 등) 실패 `502`, Redis 연결 불가 `503`.
 
 ---
 
@@ -23,6 +23,8 @@
 최근 최대 40개 항목(TTL 6시간) 중 사용자·봇 메시지를 반환합니다.
 
 ### Response (`200 OK`)
+> `messages` 각 항목에는 기본 필드(`id`, `role`, `text`, `time`) 외에 첨부파일(`attachments`) 및 실행된 액션(`action`, `actions`)이 포함될 수 있습니다.
+
 ```json
 {
   "count": 1,
@@ -50,7 +52,8 @@
 ## 3. `POST /api/chatbot/chat/upload`
 
 ### Request (`multipart/form-data`)
-- `file`: 최대 20MB (이미지, PDF/TXT/MD/CSV/JSON, MP3/WAV/M4A, MP4)
+- `file`: AI 서버 기준 최대 **20MB** (허용 MIME: `image/*`, `text/*`, `audio/*`, `video/*`, `application/pdf`, `application/rtf`, `application/xml`, `application/json`, `application/javascript`, `text/x-python`, `application/x-sh`, `text/csv`, `text/markdown`, `text/tab-separated-values`)
+  > 운영 Gateway(`nginx`) 프록시 환경에서는 요청 본문 제한(`1MiB`, 프론트 `GATEWAY_MAX_UPLOAD_BYTES`)이 먼저 적용됩니다.
 
 ### Response (`200 OK`)
 반환 객체를 그대로 `POST /api/chatbot/chat`의 `attachments` 배열에 넣어 전송합니다.
@@ -74,28 +77,30 @@
 {
   "message": "서울 인디록 공연 찾아줘",
   "attachments": [],
-  "context": {
+  "client_context": {
+    "nickname": "인디팬",
     "device": "pc",
     "current_path": "/concert",
+    "chat_presentation": "floating_panel",
     "feed_mode": "recommend",
     "bgm_playing": false
   },
   "action_result": null
 }
 ```
-- `message`: 사용자 질문 (최대 2000자). `action_result` 후속 보고 시 빈 문자열 허용.
+- `message`: 사용자 질문 (서버 최대 **110자**, `CHAT_MAX_MESSAGE_LENGTH=110`). `action_result` 후속 보고 시 빈 문자열 허용.
 - `attachments`: `upload` 응답 배열 (선택).
-- `context`: 현재 화면 상태 (`device`, `current_path`, `feed_mode`, `bgm_playing` 등, 선택).
-- `action_result`: 프론트 UI 자동 조작 완료/실패 후 후속 보고 객체 (`status`, `summary`, `attempt` 등, 선택).
+- `client_context`: 현재 사용자·화면 상태 (`nickname`, `current_path`, `device`, `chat_presentation`, `bgm_playing`, `cart_count`, `feed_mode` 등, 선택).
+- `action_result`: 프론트 UI 자동 조작 완료/실패 후 후속 보고 객체 (`status`: `"completed" | "aborted" | "failed"`, `completed_steps`, `total_steps`, `details`, `error`, `attempt`, 선택).
 
 ### Response (`text/event-stream`)
 
 | `event` | `data` 예시 | 설명 |
 | :--- | :--- | :--- |
-| **`status`** | `{"status": "thinking", "message": "..."}` / `{"status": "tool_calling", "tool": "...", "message": "..."}` | 사고·도구 호출 진행 상태 |
+| **`status`** | `{"status": "thinking", "message": "...", "detail": "..."}` / `{"status": "tool_calling", "tool": "...", "message": "...", "detail": "..."}` | 사고·도구 호출·결과 요약 진행 상태 |
 | **`text_delta`** | `{"content": "..."}` | 스트리밍 답변 조각 |
 | **`action`** | `{"action": "stop_bgm"}` / `{"action": "ui_sequence", "await_result": true, "steps": [...]}` | 프론트 UI 조작·BGM 제어 명령 |
-| **`done`** | `{"status": "completed"}` / `{"status": "awaiting_client_action"}` | 스트림 종료 |
+| **`done`** | `{"status": "completed"}` / `{"status": "awaiting_client_action"}` / `{"status": "limit_exceeded"}` / `{"status": "timeout"}` | 스트림 종료 상태 |
 | **`error`** | `{"error": "...", "code": "..."}` | 오류 |
 
 ---

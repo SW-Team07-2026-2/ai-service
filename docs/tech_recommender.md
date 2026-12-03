@@ -1,6 +1,5 @@
 # INDIG 개인화 추천 & 시맨틱 검색 엔진 심화 기술 문서 (Technical Whitepaper)
-
-> **대상 독자**: 백엔드·ML·추천 시스템 엔지니어, 기술 리뷰어 및 학계(교수진)  
+  
 > **기준 코드베이스**: `ai_server/app/recommender/*`, `ai_server/app/config.py`  
 > **문서 목적**: INDIG의 **Zero-PyTorch 경량 하이브리드 추천 및 시맨틱 검색 엔진**의 전체 아키텍처, 이중 벡터(Dual-Vector) 표현, 실시간 유저 취향 모델링, 다중 신호 리랭킹 수식, 순수 NumPy 기반 BPR-MF + Hard Negative 자체 학습 알고리즘, Qdrant Cloud 영속화 및 멀티 Pod 동기화 메커니즘을 구현 코드 수준으로 상세히 기술한다.
 
@@ -136,10 +135,11 @@ flowchart TD
 
 $$\lambda(\Delta t) = 0.5^{\Delta t / 72}$$
 
-피드백 이벤트 $(i, w)$ 발생 시 기존 유저 벡터 $\mathbf{u}_{t-1} \in \mathbb{R}^{128}$와 아이템 벡터 $\mathbf{v}_i \in \mathbb{R}^{128}$의 실시간 갱신(EMA)은 다음과 같다.
+피드백 이벤트 $(i, w)$ 발생 시 기존 유저 벡터 $\mathbf{u}_{t-1} \in \mathbb{R}^{128}$와 아이템 벡터 $\mathbf{v}_i \in \mathbb{R}^{128}$의 실시간 갱신(EMA)은 학습률 $\eta = 0.25\;(w > 0)$ / $\eta = 0.15\;(w < 0)$를 사용해 다음과 같이 계산한다.
 
 $$\mathbf{u}_t = \text{norm}_2\!\left(\lambda(\Delta t)\,\mathbf{u}_{t-1} + \eta \cdot \frac{w}{5.0}\,\mathbf{v}_i\right)$$
 
+- 유저 벡터가 없는 초기(Cold-Start) 첫 이벤트에서는 $\mathbf{u}_0 = \text{norm}_2(\mathbf{v}_i)\;(w > 0)$ 또는 $\mathbf{u}_0 = \text{norm}_2(-0.3\,\mathbf{v}_i)\;(w < 0)$로 초기화한다.
 - $w > 0$이면 유저 벡터가 $\mathbf{v}_i$ 방향으로 끌어당겨지고, $w < 0$이면 반대 방향으로 밀어내는(Push-away) 효과가 발생한다.
 - 동시에 `artist_affinity`($+w$), `genre_affinity`($+0.5w$), `preferred_regions`($+1.0$, $w>0$ 시)와 Redis의 팬덤 트렌드(`rec:trend:fan_of:{artistId}`) 및 글로벌 트렌드(`rec:trend:global:{category}`) `ZSET`을 즉시 갱신한다.
 
@@ -180,8 +180,8 @@ $$S_{\text{rec}}(u, i) = 0.45\,s_{\text{taste}} + 0.20\,s_{\text{artist\_aligned
 | 엔드포인트 / 기능 | 스코어링 공식 | 핵심 후처리 |
 | --- | --- | --- |
 | **인기 탭 (`get_popular`)** | $S_{\text{pop}}(i) = 0.60\,s_{\text{trend}} + 0.30\,\dfrac{\ln(1+P_i)}{\ln(1+P_{\max})} + 0.10\,s_{\text{fresh}} - 0.50\,\mathbb{I}[\neg \text{active}_i]$ | 기동 시 14일 글로벌 메트릭 부트스트랩(`bootstrap_global_trends`), 30초 Redis 캐시 |
-| **상세 유사 (`get_similar_items`)** | $S_{\text{sim}}(a, i) = 0.55\,\mathbf{v}_a^\top \mathbf{v}_i + 0.30\,s_{\text{co}} + 0.15\,(0.6\,J_{\text{genre}} + 0.4\,J_{\text{mood}}) + 0.15\,\mathbb{I}[\text{same\_artist}] + 0.15\,\mathbf{u}^\top \mathbf{v}_i$ | 기준 아이템 및 동일 `albumId` 형제 판본 완전 제외 + `albumId` 중복 제거 후 정확히 `size`개 반환 |
-| **시맨틱 검색 (`semantic_search`)** | $S_{\text{search}}(q, i) = 0.70\,\mathbf{q}_{768}^\top \mathbf{t}_i + 0.30\,\mathbf{q}_{128}^\top \mathbf{v}_i$ | 쿼리 임베딩 30분 Redis 캐시, 임베딩 API 실패 시 토큰 매칭 `keyword_fallback_search` 자동 폴백 |
+| **상세 유사 (`get_similar_items`)** | $S_{\text{sim}}(a, i) = 0.55\,\mathbf{v}_a^\top \mathbf{v}_i + 0.30\,s_{\text{co}} + 0.15\,(0.6\,O_{\text{genre}} + 0.4\,O_{\text{mood}}) + 0.15\,\mathbb{I}[\text{same\_artist}] + 0.15\,\mathbf{u}^\top \mathbf{v}_i$ *(단, $O$: 앵커 대비 속성 겹침 비율)* | 기준 아이템 및 동일 `albumId` 형제 판본 완전 제외 + `albumId` 중복 제거 후 정확히 `size`개 반환 |
+| **시맨틱 검색 (`semantic_search`)** | Two-Stage Hybrid: 1단계 Qdrant `text` 768d Top-$K$ → 상위 5개 `rec` 128d 중심벡터 2단계 HNSW 확장 후 $S_{\text{search}}(q, i) = 0.75\,s_{\text{text}} + 0.25\,s_{\text{behav}} + 0.10\,s_{\text{user}}$ | 쿼리 임베딩 30분 Redis 캐시, 임베딩 API 실패 시 토큰 매칭 `keyword_fallback_search` 자동 폴백 |
 
 ### 6-3. 리랭킹 후처리 파이프라인
 

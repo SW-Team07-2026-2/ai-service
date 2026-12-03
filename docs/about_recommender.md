@@ -169,7 +169,7 @@ flowchart LR
 
 ### 시나리오 3. 크로스 카테고리 전이 & 팬덤 회피
 - **크로스 카테고리 전이**: 유저가 아티스트 A의 굿즈를 구매하면 `artist_affinity[A]`와 유저 128d 벡터가 갱신되어, 공연 탭·앨범 탭에서도 아티스트 A의 공연/음반이 상위에 추천됩니다 (`reason_type: "FAVORITE_ARTIST"`).
-- **팬덤 회피**: 아티스트 C 팬들이 B를 자주 이탈(`BOUNCE`/`DISLIKE`)하면 `rec:trend:fandom:{C}`에 음수 점수가 누적되어, C를 좋아하기 시작한 새 회원에게는 `s_fandom_lift < 0`이 적용되어 B의 노출 순위가 자동으로 하락합니다.
+- **팬덤 회피**: 아티스트 C 팬들이 B를 자주 이탈(`BOUNCE`/`DISLIKE`)하면 `rec:trend:fan_of:{artistId}`에 음수 점수가 누적되어, C를 좋아하기 시작한 새 회원에게는 `s_fandom_lift < 0`이 적용되어 B의 노출 순위가 자동으로 하락합니다.
 
 ### 시나리오 4. 장르/분위기 노선 전환 시 하이브리드 자연어 시맨틱 검색 (`POST /api/recommender/semantic-search`)
 - **상황**: 초기 프로필은 `'락'`/`'슬픔'`이지만 최근 `'재즈'`/`'밝음'` 팬들이 대거 유입되어 BPR 학습으로 `rec` 128d 벡터가 재즈·밝음 쪽으로 이동한 아티스트 A.
@@ -180,16 +180,17 @@ flowchart LR
   4. 최종 합산: `0.75 × s_text + 0.25 × s_behav + 0.10 × s_user_taste` → 텍스트가 `'락'`이더라도 행동이 `'재즈'`로 이동한 아티스트 A가 자연어 `'재즈'` 검색에 정상 노출됩니다.
   5. *(Gemini 임베딩 API 장애 시 자동으로 `keyword_fallback_search`로 폴백해 `degraded: true` 반환)*
 
-### 시나리오 5. v2 칩 필터 · 공연 날짜 범위 필터 (`matches_filters`)
-- 백엔드에 재요청하지 않고, Qdrant에서 동기화된 **전체 카탈로그 100%를 대상으로** 같은 칩 OR / 다른 칩 AND 규칙 적용:
+### 시나리오 5. v2 칩 필터 · 공연 날짜 범위 필터 · v3-3 앨범 묶음/디지털 분리
+- 백엔드에 재요청하지 않고, Qdrant에서 동기화된 **전체 카탈로그 100%를 대상으로** 같은 칩 OR / 다른 칩 AND 규칙 적용 (`matches_filters`):
   - 아티스트: `genre`, `gender`, `composition`
   - 공연: `genre`, `type`, `region`, `saleStatus`, `from`/`to`(`YYYY-MM-DD`)
-  - 앨범: `format`, `minPrice`/`maxPrice`, `excludeSoldOut`
+  - 앨범: `format`, `minPrice`/`maxPrice`, `excludeSoldOut` (하나라도 활성화 시 `isDigitalOnly` 앨범 자동 제외)
   - 굿즈: `category`, `minPrice`/`maxPrice`, `excludeSoldOut`
+- **앨범 단위 중복 제거 (`deduplicate_album_entries`)**: `PHYSICAL_ALBUM` 추천·인기·유사 결과는 동일 `albumId`를 가진 복수 판본(LP·CD·카세트) 중 최고 점수 대표 1건만 유지하고 형제 판본을 `albumMeta.physicalAlbums`에 포함해 1페이지(`size=20`)당 서로 다른 20개 앨범을 보장합니다.
 - 필터가 활성화된 요청은 후보 캐시를 우회해 필터 조건에 맞는 전체 후보를 실시간 개인화 점수순으로 정렬해 반환합니다.
 
 ### 시나리오 6. 상세 페이지 유사 추천 & 가입 온보딩
-- **상세 유사 추천 (`GET /api/recommender/similar/{target_type}/{item_id}`)**: 앵커 아이템의 `0.65 × rec_sim + 0.35 × text_sim` (+ 로그인 유저 시 `0.10 × user_taste`)로 같은 카테고리 유사 추천 반환 (`PHYSICAL_ALBUM`은 `productId`와 `albumId` 모두 호환).
+- **상세 유사 추천 (`GET /api/recommender/similar/{target_type}/{item_id}`)**: 앵커 아이템의 `0.55 × rec_sim + 0.30 × co_score + 0.15 × genre_mood_overlap + 0.15 × same_artist` *(비-ARTIST 동일 아티스트)* `(+ 0.15 × user_taste, 로그인 시)`로 같은 카테고리 유사 추천 반환 (`PHYSICAL_ALBUM`은 `productId`와 `albumId` 모두 호환).
 - **가입 온보딩 (`GET /api/recommender/onboarding/similar`)**: 선택한 아티스트와 유사한 인디 밴드를 체인 형태로 추천 (`exclude` 목록 중복 제거, 미선택 시 인기순).
 
 ### 시나리오 7. Studio 관리자 운영 파이프라인 (`X-Admin-Secret` 필수)

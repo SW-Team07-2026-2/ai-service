@@ -18,7 +18,6 @@
 | **`GET`** | `/api/recommender/similar/{target_type}/{item_id}` | 공개(로그인 선택) | 상세 페이지 하단 비슷한 아이템 가로레일 |
 | **`GET`** | `/api/recommender/onboarding/similar` | 공개 | 회원가입 온보딩(`/welcome`) 유사 아티스트 추가 추천 |
 | **`POST`** | `/api/recommender/semantic-search` | 공개(로그인 선택) | 자연어 기반 시맨틱 검색 |
-| **`POST`** | `/api/recommender/feedback` | 로그인 | *(선택)* 단건 행동 피드백 즉시 반영 |
 
 ### 2. 관리자 API (`/api/recommender/admin/**`, `X-Admin-Secret` 필수)
 
@@ -90,12 +89,14 @@
 ---
 
 ### 4. `POST /api/recommender/semantic-search`
-- Request: `{"query": "비 오는 날 잔잔한 인디", "categories": ["artists", "concerts"], "size": 10}` (`categories` 생략 시 전체 카테고리).
-- Response: `{"query": "...", "items": [RecommendedItem, ...], "degraded": false}`
+- Request: `{"query": "비 오는 날 잔잔한 인디", "categories": ["artists", "concerts"], "size": 10}` (`categories` 생략 시 전체 카테고리, `size` 기본 `10`, 허용 `1~30`).
+- Response: `{"query": "...", "items": [RecommendedItem, ...], "degraded": false}` (임베딩 장애 시 키워드 폴백과 함께 `degraded: true`)
 
 ---
 
-### 5. `POST /api/recommender/feedback` *(선택)*
+### 5. `POST /api/recommender/feedback` *(선택 · 직접 행동 반영용)*
+> 운영·프론트엔드 환경에서는 주로 `POST /api/members/me/metrics` → 백엔드 `/ingest/members/{userId}/metrics` 파이프라인으로 행동이 동기화되며, 필요 시 실시간 직접 반영용으로 이 엔드포인트를 호출할 수 있습니다.
+
 - Request: `{"target_type": "CONCERT", "target_id": 201, "metric_type": "DETAIL_VIEW", "metric_value": 1, "artist_id": null}`
 - Response: `202 Accepted` `{"ok": true}`
 
@@ -111,4 +112,5 @@
 | `GET`/`PUT /ingest/members/{userId}/embedding` | 유저 취향 벡터 복구 · 15분 주기 백업 | HMAC (`ingest.member-keys.*`) |
 
 > **HMAC 헤더**: `X-Ingest-Key-Id`, `X-Ingest-Timestamp`, `X-Ingest-Nonce`, `X-Ingest-Signature`  
-> **서명 문자열**: `METHOD\nPATH+QUERY\nTIMESTAMP\nNONCE\nSHA256(BODY_HEX)`
+> **서명 문자열**: `METHOD\nPATH+QUERY\nTIMESTAMP\nNONCE\nSHA256(BODY_HEX)`  
+> **서명 인코딩 & Host 규칙**: HMAC-SHA256 다이제스트를 **Base64**로 인코딩(`hex` 사용 시 `401`)하며, `/ingest/**` 호출 시에는 `BACKEND_HOST`로 `Host` 헤더를 덮어쓰지 않고 내부 Gateway 호스트를 유지합니다.

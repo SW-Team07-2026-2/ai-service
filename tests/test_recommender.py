@@ -981,6 +981,79 @@ async def test_artist_similarity_weights_gender_and_composition():
     assert [it["id"] for it in onb_items] == [102, 103, 104]
 
 
+@pytest.mark.asyncio
+async def test_goods_similar_excludes_genre_overlap_and_user_taste():
+    from app.recommender.schemas import UserTasteState
+
+    # 동일한 벡터를 가진 굿즈 4개:
+    # - 201: 기준 굿즈 (아티스트 10, INDIE_ROCK)
+    # - 202: 다른 아티스트 20, 같은 장르 INDIE_ROCK
+    # - 203: 다른 아티스트 30, 다른 장르 JAZZ
+    # - 204: 같은 아티스트 10, 다른 장르 JAZZ (same_artist_bonus +0.15 적용)
+    same_vec = np.ones(constant.REC_TEXT_EMBED_DIM, dtype=np.float32)
+    records = [
+        ItemRecord(
+            item_key="GOODS:201",
+            target_type="GOODS",
+            item_id=201,
+            artist_ids=[10],
+            artist_names=["밴드A"],
+            genres=["INDIE_ROCK"],
+            payload={"id": 201, "name": "기준 티셔츠", "category": "TSHIRT"},
+        ),
+        ItemRecord(
+            item_key="GOODS:202",
+            target_type="GOODS",
+            item_id=202,
+            artist_ids=[20],
+            artist_names=["밴드B"],
+            genres=["INDIE_ROCK"],
+            payload={"id": 202, "name": "같은장르 티셔츠", "category": "TSHIRT"},
+        ),
+        ItemRecord(
+            item_key="GOODS:203",
+            target_type="GOODS",
+            item_id=203,
+            artist_ids=[30],
+            artist_names=["밴드C"],
+            genres=["JAZZ"],
+            payload={"id": 203, "name": "다른장르 티셔츠", "category": "TSHIRT"},
+        ),
+        ItemRecord(
+            item_key="GOODS:204",
+            target_type="GOODS",
+            item_id=204,
+            artist_ids=[10],
+            artist_names=["밴드A"],
+            genres=["JAZZ"],
+            payload={"id": 204, "name": "같은아티스트 키링", "category": "KEYRING"},
+        ),
+    ]
+
+    idx = service.get_item_index()
+    idx.build(records, np.stack([same_vec] * len(records), axis=0))
+
+    # 유저 취향 벡터를 저장해도 GOODS 유사 추천 점수에 영향이 없어야 함
+    user_vec = idx.get_rec_vector("GOODS:201").tolist()
+    await store.save_user_taste("u-goods-sim", UserTasteState(vector=user_vec))
+
+    guest_page = await service.get_similar_items(target_type="GOODS", item_id=201, size=3)
+    user_page = await service.get_similar_items(
+        target_type="GOODS", item_id=201, size=3, user_uuid="u-goods-sim"
+    )
+
+    guest_scores = {it.item_id: it.score for it in guest_page.items}
+    user_scores = {it.item_id: it.score for it in user_page.items}
+
+    # 같은 아티스트 보너스(+0.15)를 받는 204가 1등
+    assert guest_page.items[0].item_id == 204
+    # 장르가 같아도(202) 달라도(203) 점수가 동일해야 함 (s_overlap 제외)
+    assert guest_scores[202] == pytest.approx(guest_scores[203])
+    # 로그인 유저 취향 벡터가 점수에 영향을 주지 않아야 함 (s_user 제외)
+    assert guest_scores == user_scores
+
+
+
 
 
 

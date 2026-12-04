@@ -528,7 +528,7 @@ async def get_similar_items(
         for k, v in (await store.get_fandom_trends(aid)).items():
             co_scores[k] = co_scores.get(k, 0.0) + v
 
-    user_vec = await load_user_vector(user_uuid)
+    user_vec = None if target_type == "GOODS" else await load_user_vector(user_uuid)
 
     exclude_keys: set[str] = {anchor_key}
     anchor_album_id = anchor_meta.payload.get("albumId") if target_type == "PHYSICAL_ALBUM" else None
@@ -577,6 +577,8 @@ async def get_similar_items(
         if target_type == "ARTIST":
             s_artist_attr = artist_attribute_similarity(anchor_meta, rec)
             total = 0.45 * sim + 0.25 * s_co + 0.15 * s_overlap + 0.15 * s_artist_attr + s_user
+        elif target_type == "GOODS":
+            total = 0.65 * sim + 0.35 * s_co + same_artist_bonus
         else:
             total = 0.55 * sim + 0.30 * s_co + 0.15 * s_overlap + same_artist_bonus + s_user
         reason_type: ReasonType = "FANDOM_TREND" if s_co > 0.4 else "TASTE_MATCH"

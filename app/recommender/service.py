@@ -26,6 +26,7 @@ from .schemas import (
 )
 from .scoring import (
     apply_diversity_cap,
+    artist_attribute_similarity,
     build_ordered_refresh_pool,
     deduplicate_album_entries,
     has_active_filters,
@@ -573,7 +574,11 @@ async def get_similar_items(
             if r_vec is not None:
                 s_user = 0.15 * float(np.dot(r_vec, user_vec))
 
-        total = 0.55 * sim + 0.30 * s_co + 0.15 * s_overlap + same_artist_bonus + s_user
+        if target_type == "ARTIST":
+            s_artist_attr = artist_attribute_similarity(anchor_meta, rec)
+            total = 0.45 * sim + 0.25 * s_co + 0.15 * s_overlap + 0.15 * s_artist_attr + s_user
+        else:
+            total = 0.55 * sim + 0.30 * s_co + 0.15 * s_overlap + same_artist_bonus + s_user
         reason_type: ReasonType = "FANDOM_TREND" if s_co > 0.4 else "TASTE_MATCH"
         reason_text = (
             "이 항목을 본 팬들이 함께 많이 찾았어요"
@@ -633,7 +638,9 @@ async def get_onboarding_similar(
         return [r.payload for r in artists[:size]]
 
     excluded_keys.add(f"ARTIST:{artist_id}")
-    anchor_vec = idx.get_rec_vector(f"ARTIST:{artist_id}")
+    anchor_key = f"ARTIST:{artist_id}"
+    anchor_meta = idx.get_item_meta(anchor_key)
+    anchor_vec = idx.get_rec_vector(anchor_key)
     if anchor_vec is None:
         return []
 
@@ -641,16 +648,19 @@ async def get_onboarding_similar(
         idx.search,
         anchor_vec,
         target_type="ARTIST",
-        top_k=size,
+        top_k=max(size * 3, 30),
         exclude_keys=excluded_keys,
         active_only=True,
     )
-    items: list[dict[str, Any]] = []
-    for key, _ in neighbors:
+    ranked: list[tuple[float, dict[str, Any]]] = []
+    for key, sim in neighbors:
         rec = idx.get_item_meta(key)
-        if rec:
-            items.append(rec.payload)
-    return items
+        if not rec:
+            continue
+        s_attr = artist_attribute_similarity(anchor_meta, rec) if anchor_meta else 0.0
+        ranked.append((0.80 * sim + 0.20 * s_attr, rec.payload))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [payload for _, payload in ranked[:size]]
 
 
 async def semantic_search(

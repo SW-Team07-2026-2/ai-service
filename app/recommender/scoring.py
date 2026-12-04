@@ -92,6 +92,34 @@ def genre_match_ratio(rec: ItemRecord, state: UserTasteState) -> float:
     return max(0.0, min(1.0, matched / max_aff))
 
 
+def artist_attribute_similarity(anchor: ItemRecord, candidate: ItemRecord) -> float:
+    """두 아티스트의 성별(gender)과 팀 형태(composition) 일치도 (0.0 ~ 1.0).
+
+    - 성별(0.5): 완전 일치 1.0, 한쪽이 MIXED이고 다른 쪽이 MALE/FEMALE이면 부분 일치 0.5
+    - 팀 형태(0.5): SOLO/GROUP 일치 시 1.0
+    """
+    a_payload = anchor.payload or {}
+    c_payload = candidate.payload or {}
+
+    a_gender = str(a_payload.get("gender") or "").strip().upper()
+    c_gender = str(c_payload.get("gender") or "").strip().upper()
+    if a_gender and c_gender:
+        if a_gender == c_gender:
+            s_gender = 1.0
+        elif "MIXED" in (a_gender, c_gender):
+            s_gender = 0.5
+        else:
+            s_gender = 0.0
+    else:
+        s_gender = 0.0
+
+    a_comp = str(a_payload.get("composition") or "").strip().upper()
+    c_comp = str(c_payload.get("composition") or "").strip().upper()
+    s_comp = 1.0 if (a_comp and c_comp and a_comp == c_comp) else 0.0
+
+    return 0.5 * s_gender + 0.5 * s_comp
+
+
 def apply_diversity_cap(
     scored: list[dict[str, Any]],
     *,

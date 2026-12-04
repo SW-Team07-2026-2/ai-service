@@ -148,9 +148,11 @@ async def fetch_all_catalog_records() -> list[ItemRecord]:
         composition = art.get("composition") or (detail or {}).get("composition")
         if gender:
             art_payload["gender"] = str(gender).upper()
+            merged["gender"] = art_payload["gender"]
             gender_count += 1
         if composition:
             art_payload["composition"] = str(composition).upper()
+            merged["composition"] = art_payload["composition"]
             comp_count += 1
         doc, moods = build_artist_doc(merged, albums_by_artist.get(aid))
         records.append(
@@ -426,7 +428,6 @@ async def upsert_single_item_from_backend(
         if not detail:
             return None
         genres = [str(g) for g in (detail.get("genres") or [])]
-        doc, moods = build_artist_doc(detail, detail.get("albums"))
         existing = get_item_index().get_item_meta(f"ARTIST:{item_id}")
         existing_payload = existing.payload if existing else {}
         gender = detail.get("gender")
@@ -436,6 +437,7 @@ async def upsert_single_item_from_backend(
             gender = gender or fetched_g or existing_payload.get("gender")
             composition = composition or fetched_c or existing_payload.get("composition")
 
+        doc_source = dict(detail)
         art_payload: dict[str, Any] = {
             "id": item_id,
             "name": detail.get("name"),
@@ -445,8 +447,12 @@ async def upsert_single_item_from_backend(
         }
         if gender:
             art_payload["gender"] = str(gender).upper()
+            doc_source["gender"] = art_payload["gender"]
         if composition:
             art_payload["composition"] = str(composition).upper()
+            doc_source["composition"] = art_payload["composition"]
+
+        doc, moods = build_artist_doc(doc_source, detail.get("albums"))
 
         record = ItemRecord(
             item_key=f"ARTIST:{item_id}",

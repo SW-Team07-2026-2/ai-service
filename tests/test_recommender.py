@@ -910,6 +910,78 @@ async def test_qdrant_store_upsert_scroll_search_and_delete(monkeypatch):
     assert await qdrant_store.count_points() == idx.item_count - 1
 
 
+@pytest.mark.asyncio
+async def test_artist_similarity_weights_gender_and_composition():
+    from app.recommender.embedding import build_artist_doc
+    from app.recommender.scoring import artist_attribute_similarity
+
+    doc, _ = build_artist_doc(
+        {"name": "테스트밴드", "genres": ["INDIE_ROCK"], "gender": "FEMALE", "composition": "GROUP"}
+    )
+    assert "성별: FEMALE(" in doc
+    assert "팀 형태: GROUP(" in doc
+
+    # 동일한 벡터·장르·무드를 가진 아티스트 4명 (성별/팀 형태만 다름)
+    same_vec = np.ones(constant.REC_TEXT_EMBED_DIM, dtype=np.float32)
+    records = [
+        ItemRecord(
+            item_key="ARTIST:101",
+            target_type="ARTIST",
+            item_id=101,
+            artist_ids=[101],
+            artist_names=["기준아티스트"],
+            genres=["INDIE_ROCK"],
+            moods=["DREAMY"],
+            payload={"id": 101, "name": "기준아티스트", "gender": "FEMALE", "composition": "SOLO"},
+        ),
+        ItemRecord(
+            item_key="ARTIST:102",
+            target_type="ARTIST",
+            item_id=102,
+            artist_ids=[102],
+            artist_names=["완전일치"],
+            genres=["INDIE_ROCK"],
+            moods=["DREAMY"],
+            payload={"id": 102, "name": "완전일치", "gender": "FEMALE", "composition": "SOLO"},
+        ),
+        ItemRecord(
+            item_key="ARTIST:103",
+            target_type="ARTIST",
+            item_id=103,
+            artist_ids=[103],
+            artist_names=["혼성솔로"],
+            genres=["INDIE_ROCK"],
+            moods=["DREAMY"],
+            payload={"id": 103, "name": "혼성솔로", "gender": "MIXED", "composition": "SOLO"},
+        ),
+        ItemRecord(
+            item_key="ARTIST:104",
+            target_type="ARTIST",
+            item_id=104,
+            artist_ids=[104],
+            artist_names=["완전불일치"],
+            genres=["INDIE_ROCK"],
+            moods=["DREAMY"],
+            payload={"id": 104, "name": "완전불일치", "gender": "MALE", "composition": "GROUP"},
+        ),
+    ]
+
+    assert artist_attribute_similarity(records[0], records[1]) == pytest.approx(1.0)
+    assert artist_attribute_similarity(records[0], records[2]) == pytest.approx(0.75)
+    assert artist_attribute_similarity(records[0], records[3]) == pytest.approx(0.0)
+
+    idx = service.get_item_index()
+    idx.build(records, np.stack([same_vec] * len(records), axis=0))
+
+    sim_page = await service.get_similar_items(target_type="ARTIST", item_id=101, size=3)
+    assert [it.item_id for it in sim_page.items] == [102, 103, 104]
+    assert sim_page.items[0].score > sim_page.items[1].score > sim_page.items[2].score
+
+    onb_items = await service.get_onboarding_similar(artist_id=101, size=3)
+    assert [it["id"] for it in onb_items] == [102, 103, 104]
+
+
+
 
 
 

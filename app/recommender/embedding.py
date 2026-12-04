@@ -17,6 +17,8 @@ __all__ = [
     "TEMPO_KO_MAP",
     "EMOTION_KO_MAP",
     "STYLE_KO_MAP",
+    "GENDER_KO_MAP",
+    "COMPOSITION_KO_MAP",
     "l2_normalize",
     "embed_texts",
     "embed_query",
@@ -106,6 +108,17 @@ STYLE_KO_MAP: dict[str, str] = {
     "BAND_SOUND": "라이브 밴드 합주",
 }
 
+GENDER_KO_MAP: dict[str, str] = {
+    "MALE": "남성 남자 남자보컬",
+    "FEMALE": "여성 여자 여자보컬",
+    "MIXED": "혼성 남녀혼성",
+}
+
+COMPOSITION_KO_MAP: dict[str, str] = {
+    "SOLO": "솔로 개인 1인 싱어송라이터",
+    "GROUP": "그룹 팀 밴드 합주",
+}
+
 
 def l2_normalize(vec: np.ndarray) -> np.ndarray:
     """1D 또는 2D 배열의 마지막 축 L2 정규화"""
@@ -137,6 +150,8 @@ def build_artist_doc(
     """아티스트 텍스트 문서 생성 (최신 발매 앨범/트랙의 장르·무드에 높은 가중치 부여)"""
     name = str(artist.get("name") or "").strip()
     genres = list(artist.get("genres") or [])
+    gender = str(artist.get("gender") or "").strip().upper()
+    composition = str(artist.get("composition") or "").strip().upper()
     bio = str(artist.get("bio") or "").strip()
     label = str(artist.get("label") or "").strip()
     debut = artist.get("debutYear")
@@ -194,6 +209,8 @@ def build_artist_doc(
 
     parts = [
         f"아티스트: {name}",
+        f"성별: {_expand_tags([gender], GENDER_KO_MAP)}" if gender else "",
+        f"팀 형태: {_expand_tags([composition], COMPOSITION_KO_MAP)}" if composition else "",
         f"기본 장르: {_expand_tags(genres, GENRE_KO_MAP)}" if genres else "",
         f"레이블: {label}" if label else "",
         f"데뷔: {debut}" if debut else "",

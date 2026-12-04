@@ -147,3 +147,30 @@ class SemanticSearchResponse(BaseModel):
     query: str
     items: list[RecommendedItem] = Field(default_factory=list)
     degraded: bool = False
+
+
+class ArtistBoostRequest(BaseModel):
+    """아티스트 단위 일시적 소프트 부스트(노출 가산) 등록/수정 요청"""
+
+    artist_id: int = Field(..., gt=0)
+    weight: float = Field(default=0.20, gt=0.0, le=1.0)
+    duration_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24 * 90)
+    starts_at: str | None = Field(default=None)
+    ends_at: str | None = Field(default=None)
+    categories: list[RecommendCategory] | None = Field(default=None)
+    memo: str | None = Field(default=None, max_length=200)
+
+
+class ArtistBoostInfo(BaseModel):
+    """등록된 아티스트 소프트 부스트 상태 정보"""
+
+    artist_id: int
+    weight: float
+    categories: list[RecommendCategory] | None = None
+    starts_at: float
+    ends_at: float
+    starts_at_kst: str
+    ends_at_kst: str
+    remaining_seconds: int
+    active: bool
+    memo: str | None = None

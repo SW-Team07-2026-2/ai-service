@@ -1053,6 +1053,61 @@ async def test_goods_similar_excludes_genre_overlap_and_user_taste():
     assert guest_scores == user_scores
 
 
+def test_artist_soft_boost_across_categories_and_admin_api(monkeypatch):
+    monkeypatch.setattr(constant, "REC_AUTO_SYNC_ON_STARTUP", False)
+    monkeypatch.setattr(service.setting, "RECOMMENDER_ADMIN_SECRET", "boost-secret")
+    headers = {"X-Admin-Secret": "boost-secret"}
+
+    with TestClient(app) as client:
+        # 기본 인기순: 아티스트 1(한로로, prior=100) > 아티스트 2(재즈밴드, prior=80)
+        pop_before = client.get("/api/recommender/popular/artists").json()
+        assert pop_before["items"][0]["item_id"] == 1
+
+        # 아티스트 2에 강도 +0.50, 1시간(3600초) 소프트 부스트 등록
+        res = client.post(
+            "/api/recommender/admin/boost",
+            headers=headers,
+            json={"artist_id": 2, "weight": 0.50, "duration_seconds": 3600, "memo": "프로모션"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["artist_id"] == 2
+        assert body["weight"] == pytest.approx(0.50)
+        assert body["active"] is True
+        assert body["remaining_seconds"] > 3500
+
+        # 목록 조회 확인
+        listed = client.get("/api/recommender/admin/boost", headers=headers)
+        assert listed.status_code == 200
+        assert len(listed.json()["items"]) == 1
+        assert listed.json()["items"][0]["memo"] == "프로모션"
+
+        # 1) 아티스트 인기 탭에서 아티스트 2가 1위로 상승
+        pop_after = client.get("/api/recommender/popular/artists").json()
+        assert pop_after["items"][0]["item_id"] == 2
+
+        # 2) 하위 공연 탭에서도 아티스트 2의 공연(202)이 아티스트 1의 공연(201)보다 상위로 상승
+        concerts_after = client.get("/api/recommender/popular/concerts").json()
+        assert concerts_after["items"][0]["item_id"] == 202
+
+        # 3) 개인화 추천 탭에서도 아티스트 2의 공연(202) 점수가 부스트됨
+        rec_concerts = client.get(
+            "/api/recommender/concerts",
+            headers={"X-User-Id": "u-boost-test"},
+        ).json()
+        scores_by_id = {it["item_id"]: it["score"] for it in rec_concerts["items"]}
+        assert scores_by_id[202] > scores_by_id[201]
+
+        # 부스트 해제 후 원복 확인
+        deleted = client.delete("/api/recommender/admin/boost/2", headers=headers)
+        assert deleted.status_code == 200
+        assert deleted.json()["removed"] is True
+
+        pop_restored = client.get("/api/recommender/popular/artists").json()
+        assert pop_restored["items"][0]["item_id"] == 1
+
+
+
 
 
 

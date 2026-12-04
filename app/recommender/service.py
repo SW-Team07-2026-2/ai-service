@@ -1,19 +1,22 @@
 """개인화 추천 · 인기 · 특수추천 · 시맨틱 검색 · 실시간 피드백 오케스트레이션 서비스."""
 
 import asyncio
+from datetime import datetime
 import math
 import time
 from typing import Any
 
 import numpy as np
 
-from app.config import constant, logger, setting, to_kst
+from app.config import KST, constant, logger, setting, to_kst
 from app.server import redis as server_redis
 from . import ingest_client, qdrant_store, store
 from .catalog_sync import sync_catalog_to_index, upsert_single_item_from_backend
 from .embedding import embed_query, l2_normalize
 from .index import get_item_index
 from .schemas import (
+    ArtistBoostInfo,
+    ArtistBoostRequest,
     CATEGORY_TO_TARGET_TYPE,
     FeedbackRequest,
     ReasonType,
@@ -27,6 +30,7 @@ from .schemas import (
 from .scoring import (
     apply_diversity_cap,
     artist_attribute_similarity,
+    artist_boost_score,
     build_ordered_refresh_pool,
     deduplicate_album_entries,
     has_active_filters,
@@ -67,6 +71,9 @@ __all__ = [
     "reload_artifact",
     "train_recommender_index",
     "clear_popular_cache",
+    "set_artist_boost",
+    "list_artist_boosts",
+    "remove_artist_boost",
     "flush_dirty_user_embeddings",
     "matches_filters",
     "METRIC_WEIGHTS",
@@ -352,6 +359,7 @@ async def get_recommendations(
                         merged_fandom[k] = merged_fandom.get(k, 0.0) + v
 
                 global_trends = await store.get_global_trends(category)
+                artist_boosts = await store.get_active_artist_boost_weights(category)
                 pool = await asyncio.to_thread(
                     score_personalized_candidates,
                     idx,
@@ -360,6 +368,7 @@ async def get_recommendations(
                     merged_fandom,
                     global_trends,
                     filters,
+                    artist_boosts,
                 )
                 freshly_scored = True
             finally:
@@ -440,6 +449,7 @@ async def get_popular(
     if cached is None:
         target_type: TargetType = CATEGORY_TO_TARGET_TYPE[category]  # type: ignore[assignment]
         global_trends = await store.get_global_trends(category, top_k=100)
+        artist_boosts = await store.get_active_artist_boost_weights(category)
         now_ts = time.time()
 
         recs = [
@@ -455,7 +465,8 @@ async def get_popular(
             p_score = math.log1p(max(0.0, r.popularity_prior)) / math.log1p(max_prior) if max_prior > 0 else 0.0
             f_score = 1.0 if is_fresh(r.released_at, now_ts) else 0.0
             inactive_penalty = -0.50 if not r.is_active else 0.0
-            total = 0.60 * t_score + 0.30 * p_score + 0.10 * f_score + inactive_penalty
+            s_boost = artist_boost_score(r, artist_boosts)
+            total = 0.60 * t_score + 0.30 * p_score + 0.10 * f_score + s_boost + inactive_penalty
             scored.append(
                 {
                     "item_key": r.item_key,
@@ -938,6 +949,87 @@ async def train_recommender_index(
 async def clear_popular_cache() -> None:
     """전 카테고리 인기 목록 Redis 캐시 초기화"""
     await store.clear_popular_cache()
+
+
+def _parse_iso_timestamp(raw: str) -> float:
+    text = raw.strip()
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"유효하지 않은 ISO 8601 시각 형식입니다: {raw}") from None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt.timestamp()
+
+
+def _to_artist_boost_info(entry: dict[str, Any], now_ts: float) -> ArtistBoostInfo:
+    starts_at = float(entry["starts_at"])
+    ends_at = float(entry["ends_at"])
+    remaining = max(0, int(ends_at - now_ts))
+    return ArtistBoostInfo(
+        artist_id=int(entry["artist_id"]),
+        weight=float(entry["weight"]),
+        categories=entry.get("categories"),
+        starts_at=starts_at,
+        ends_at=ends_at,
+        starts_at_kst=to_kst(starts_at).isoformat(timespec="seconds"),
+        ends_at_kst=to_kst(ends_at).isoformat(timespec="seconds"),
+        remaining_seconds=remaining,
+        active=(starts_at <= now_ts < ends_at),
+        memo=entry.get("memo"),
+    )
+
+
+async def set_artist_boost(req: ArtistBoostRequest) -> ArtistBoostInfo:
+    """아티스트 단위 일시적 소프트 부스트 등록/수정 및 인기 캐시 즉시 초기화"""
+    now_ts = time.time()
+    starts_ts = _parse_iso_timestamp(req.starts_at) if req.starts_at else now_ts
+
+    if req.ends_at:
+        ends_ts = _parse_iso_timestamp(req.ends_at)
+    elif req.duration_seconds is not None:
+        ends_ts = starts_ts + float(req.duration_seconds)
+    else:
+        ends_ts = starts_ts + 86400.0  # 미지정 시 기본 24시간
+
+    if ends_ts <= starts_ts:
+        raise ValueError("ends_at은 starts_at보다 이후 시각이어야 합니다.")
+    if ends_ts <= now_ts:
+        raise ValueError("종료 시각(ends_at)은 현재 시각보다 이후여야 합니다.")
+
+    entry = await store.upsert_artist_boost(
+        req.artist_id,
+        weight=req.weight,
+        starts_at=starts_ts,
+        ends_at=ends_ts,
+        categories=req.categories,
+        memo=req.memo,
+    )
+    await clear_popular_cache()
+    info = _to_artist_boost_info(entry, now_ts)
+    logger.info(
+        f"[아티스트 부스트 등록] artist_id={info.artist_id}, weight=+{info.weight}, "
+        f"categories={info.categories or 'ALL'}, period={info.starts_at_kst}~{info.ends_at_kst}"
+    )
+    return info
+
+
+async def list_artist_boosts() -> list[ArtistBoostInfo]:
+    """만료되지 않은 아티스트 부스트 목록 조회"""
+    now_ts = time.time()
+    raw_map = await store.get_all_artist_boosts(now_ts=now_ts)
+    items = [_to_artist_boost_info(entry, now_ts) for entry in raw_map.values()]
+    items.sort(key=lambda x: (not x.active, x.ends_at))
+    return items
+
+
+async def remove_artist_boost(artist_id: int) -> bool:
+    """아티스트 소프트 부스트 즉시 해제 및 인기 캐시 초기화"""
+    removed = await store.delete_artist_boost(artist_id)
+    if removed:
+        await clear_popular_cache()
+        logger.info(f"[아티스트 부스트 해제] artist_id={artist_id}")
+    return removed
 
 
 async def flush_dirty_user_embeddings(limit: int = 100) -> int:

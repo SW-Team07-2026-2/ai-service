@@ -7,6 +7,8 @@ from app.config import logger, setting
 from app.server.auth import get_user_uuid
 from . import service
 from .schemas import (
+    ArtistBoostInfo,
+    ArtistBoostRequest,
     FeedbackRequest,
     RecommendCategory,
     RecommendationPage,
@@ -153,6 +155,32 @@ async def admin_clear_cache():
     """인기 목록 캐시 즉시 초기화"""
     await service.clear_popular_cache()
     return {"ok": True}
+
+
+@router.get("/admin/boost", dependencies=[AdminGuard])
+async def admin_list_artist_boosts():
+    """현재 등록된 아티스트 소프트 부스트 목록 조회"""
+    items = await service.list_artist_boosts()
+    return {"items": items}
+
+
+@router.post("/admin/boost", response_model=ArtistBoostInfo, dependencies=[AdminGuard])
+async def admin_set_artist_boost(payload: ArtistBoostRequest):
+    """아티스트 단위 일시적 소프트 부스트 등록/수정 (하위 앨범·굿즈·공연 자동 적용)"""
+    try:
+        return await service.set_artist_boost(payload)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        ) from None
+
+
+@router.delete("/admin/boost/{artist_id}", dependencies=[AdminGuard])
+async def admin_remove_artist_boost(artist_id: int):
+    """아티스트 소프트 부스트 즉시 해제"""
+    removed = await service.remove_artist_boost(artist_id)
+    return {"ok": True, "removed": removed, "artist_id": artist_id}
 
 
 def _parse_csv_list(values: list[str] | None) -> list[str]:

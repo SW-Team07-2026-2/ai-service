@@ -120,6 +120,13 @@ def artist_attribute_similarity(anchor: ItemRecord, candidate: ItemRecord) -> fl
     return 0.5 * s_gender + 0.5 * s_comp
 
 
+def artist_boost_score(rec: ItemRecord, artist_boosts: dict[int, float] | None) -> float:
+    """아티스트 단위 소프트 부스트 가산점 (페스티벌 등 다중 아티스트 항목은 최댓값 적용)"""
+    if not artist_boosts or not rec.is_active or not rec.artist_ids:
+        return 0.0
+    return max((artist_boosts.get(aid, 0.0) for aid in rec.artist_ids), default=0.0)
+
+
 def apply_diversity_cap(
     scored: list[dict[str, Any]],
     *,
@@ -311,6 +318,7 @@ def score_personalized_candidates(
     fandom_trends: dict[str, float],
     global_trends: dict[str, float],
     filters: dict[str, Any] | None = None,
+    artist_boosts: dict[int, float] | None = None,
 ) -> list[dict[str, Any]]:
     """CPU-bound 후보군 추출 + v2 칩 필터 + 리랭킹 (asyncio.to_thread로 호출)"""
     target_type: TargetType = CATEGORY_TO_TARGET_TYPE[category]  # type: ignore[assignment]
@@ -416,6 +424,7 @@ def score_personalized_candidates(
 
         # 품절/마감 항목은 숨기지 않고 하단으로 자연스럽게 배치
         inactive_penalty = -0.80 if not rec.is_active else 0.0
+        s_boost = artist_boost_score(rec, artist_boosts)
 
         total_score = (
             0.45 * s_taste
@@ -425,6 +434,7 @@ def score_personalized_candidates(
             + 0.10 * s_fresh
             + s_context
             + s_fatigue_or_sticky
+            + s_boost
             + inactive_penalty
         )
 

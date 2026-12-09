@@ -153,7 +153,7 @@ CATALOG_GUIDE: str = (
     "[상세 페이지 기능] 아티스트 상세(/artist/{id}): 소개·팔로우(artist-follow)·관련 공연/음반/굿즈 / "
     "공연 상세(/concert/{id}): 일정·공연장·출연 라인업·유의사항·약관 확인, 다회차 공연 시 회차 선택, 예매 오픈 전 상태 새로고침, '예매하기' 버튼으로 공연 좌석 예매 진입, 이미 예매한 회차는 '예매 내역 보기' 및 입장 QR 바로 열기 지원 (공연 상세 페이지에서는 AI 화면 조작 없이 사용자가 직접 회차 선택·예매 진행) / "
     "앨범 상세(/album/{id})·굿즈 상세(/goods/{id}): 보유 음반 등록(album-collection), 형태/옵션 선택(detail-primary-option, detail-option-select → option:<옵션명>), 수량 조절(드롭다운이 아닌 '+'/`detail-qty-plus`, '-'/`detail-qty-minus` 반복 클릭 — 기본 1개이므로 N개면 `detail-qty-plus`를 N-1회 클릭), 장바구니 담기(detail-add-cart) → 장바구니 이동(detail-go-cart) → 주문하기(cart-checkout-btn)까지 이어서 실행 가능. "
-    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 정확한 ID를 알고 있으면 `card:/artist/{id}`, `card:/concert/{id}`, `card:/album/{id}`, `card:/goods/{id}`를 우선 사용하고, 모르면 구체적인 상품명을 사용하세요. "
+    "판매 중인 상품만 찾거나 품절 카드를 피하려면 필터에서 '품절 제외'를 켜거나, 목록 카드 클릭 시 정확한 ID를 알고 있으면 `card:/artist/{id}`, `card:/concert/{id}`, `card:/album/{detailId}`(앨범은 최상위 앨범 ID가 아니라 `filter_catalog`의 `cardTarget`/`detailId` 즉 대표 판본 `physicalAlbums[0].id`, 디지털 전용일 때만 앨범 ID), `card:/goods/{id}`를 우선 사용하고, 모르면 구체적인 상품명을 사용하세요. "
     "특정 상품·공연·아티스트 상세 페이지로 이동할 때는 해당 카테고리 탭(nav-goods, nav-concert 등) 클릭 → 검색(search-input) 또는 필터 적용 → 목록 카드(card:<구체적 이름>) 클릭 순서로 가상 마우스를 사용해 이동하세요. "
     "[공연 예매 주의] 공연 예매 기능은 정식 제공 중이지만, 공연 예매 페이지에서는 빠른 속도·편법 방지·보안을 위해 챗봇이 비활성화되므로 AI는 공연 상세 페이지 이동 및 절차 안내까지만 가능하고 실제 예매 화면 조작은 할 수 없습니다."
 )

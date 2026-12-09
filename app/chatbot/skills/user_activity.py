@@ -88,7 +88,7 @@ def _build_backend_get_headers() -> dict[str, str]:
 
 def _compact_payload(value: Any, depth: int = 0, key_name: str = "") -> Any:
     """LLM 컨텍스트 절약을 위해 이미지 URL은 제외하고 소개·상세 설명 등 핵심 텍스트는 충분히 보존"""
-    if depth > 4:
+    if depth > 6:
         return "..."
     if isinstance(value, str):
         limit = _MAX_LONG_STR_LEN if key_name in _LONG_TEXT_KEYS else _MAX_STR_LEN
@@ -246,6 +246,10 @@ async def get_catalog_detail(category: DetailCategory, item_id: int) -> dict:
     - album: 상품 옵션·가격·재고 + 소속 앨범 소개(albumDescription)·장르·수록곡(tracks)·에디션(LP/CD/카세트)
     - goods: 굿즈 상세 설명(description), 카테고리, 아티스트, 옵션·사이즈별 가격 및 재고/품절 여부
 
+    [중요 — album item_id 규칙!]
+    `filter_catalog(category='album')` 결과의 최상위 `id`는 '앨범 ID'이며, 실제 상세·카드 경로는 판본 상품 ID(`detailId` = `physicalAlbums[0].id`)를 사용한다!
+    따라서 `category='album'` 호출 시 `physicalAlbums`가 있는 앨범은 반드시 `detailId`(또는 원하는 판본의 `physicalAlbums[].id`)를 `item_id`로 넘겨라 (최상위 앨범 `id`를 넘기면 다른 상품이 조회될 수 있음). 판본이 없는 디지털 전용 앨범(`physicalAlbums`가 빈 배열)만 `detailId`(= 앨범 `id`)를 사용한다.
+
     semantic_search_catalog는 목록 요약만 반환하므로, 소개·상세 설명·수록곡·멤버·옵션·재고·라인업을
     확인해야 하거나 <user_profile>의 현재 페이지 경로(/concert/123, /artist/7, /album/12, /goods/45)에서
     사용자가 보고 있는 대상의 ID를 확인했을 때 반드시 이 도구를 호출하라.
@@ -273,6 +277,46 @@ async def get_catalog_detail(category: DetailCategory, item_id: int) -> dict:
     }
 
 
+def _annotate_album_search_items(result: Any) -> Any:
+    """v3-3 앨범 단위 검색 결과에 프론트 카드·상세 기준 ID(detailId, cardTarget)를 병기한다.
+
+    - 프론트(/album/{routeId})와 get_catalog_detail(category='album')은 실물 판본이 있으면
+      대표 판본 ID(physicalAlbums[0].id), 디지털 전용(physicalAlbums=[])일 때만 앨범 ID를 사용한다.
+    """
+    if not isinstance(result, dict):
+        return result
+    raw_items = result.get("items")
+    if not isinstance(raw_items, list):
+        return result
+
+    annotated_items: list[Any] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            annotated_items.append(entry)
+            continue
+        item = dict(entry)
+        album_id = item.get("id")
+        physicals = item.get("physicalAlbums")
+        primary_product_id: int | None = None
+        if isinstance(physicals, list):
+            for phys in physicals:
+                if isinstance(phys, dict):
+                    pid = phys.get("id")
+                    if isinstance(pid, int) and pid > 0:
+                        primary_product_id = pid
+                        break
+
+        detail_id = primary_product_id if primary_product_id is not None else album_id
+        if isinstance(album_id, int) and album_id > 0:
+            item["albumId"] = album_id
+        if isinstance(detail_id, int) and detail_id > 0:
+            item["detailId"] = detail_id
+            item["cardTarget"] = f"card:/album/{detail_id}"
+        annotated_items.append(item)
+
+    return {**result, "items": annotated_items}
+
+
 @skill("조건에 맞는 목록을 조회하고 있어요")
 async def filter_catalog(
     category: DetailCategory,
@@ -297,6 +341,9 @@ async def filter_catalog(
     '오늘부터 일주일 사이 공연 알려줘', '서울에서 하는 인디록 공연 있어?', '3만원 이하 품절 제외 굿즈 보여줘',
     'LP 음반 목록 알려줘'처럼 구조화된 조건으로 실제 DB 목록을 정확히 확인해야 할 때 호출하라.
     (분위기·감성 기반 자연어 추천은 semantic_search_catalog, 화면에 필터를 직접 적용해 보여줄 때는 control_ui의 set_filter를 사용하라.)
+
+    참고(album): 앨범 검색 결과 각 항목에는 앨범 ID(`albumId`/`id`) 외에 프론트 카드·상세 기준의 `detailId`(대표 판본 ID, 디지털 전용만 앨범 ID)와
+    `cardTarget`(`card:/album/{detailId}`)이 함께 제공된다. 앨범 상세 조회(`get_catalog_detail`) 및 화면 클릭(`control_ui`)에는 반드시 `detailId` / `cardTarget`을 사용하라.
     """
     if category not in _DETAIL_ENDPOINTS:
         return {"error": f"지원하지 않는 카테고리입니다: {category}"}
@@ -369,6 +416,9 @@ async def filter_catalog(
     result, err = await _fetch_backend_get(f"{endpoint}?{query_str}", f"{category} 조건 목록")
     if err:
         return err
+
+    if category == "album":
+        result = _annotate_album_search_items(result)
 
     items = result.get("items", []) if isinstance(result, dict) else []
     return {

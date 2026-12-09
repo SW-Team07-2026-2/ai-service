@@ -374,6 +374,58 @@ async def test_set_filter_ui_control_and_filter_catalog(monkeypatch):
     assert "excludeSoldOut=true" in captured_urls[1]
 
 
+async def test_filter_catalog_album_annotates_detail_id_and_card_target(monkeypatch):
+    """앨범 검색 결과에 판본 기준 detailId/cardTarget(디지털 전용은 앨범 ID)이 자동 병기되어야 한다."""
+    from app.chatbot.skills import user_activity as ua_mod
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "isSuccess": True,
+                "result": {
+                    "items": [
+                        {
+                            "id": 38,
+                            "title": "집",
+                            "artistName": "한로로",
+                            "physicalAlbums": [
+                                {"id": 52, "format": "LP", "name": "집 2LP"},
+                                {"id": 53, "format": "CD", "name": "집 CD"},
+                            ],
+                        },
+                        {
+                            "id": 99,
+                            "title": "디지털 싱글",
+                            "artistName": "테스트 밴드",
+                            "physicalAlbums": [],
+                        },
+                    ]
+                },
+            }
+
+    class FakeClient:
+        async def get(self, url: str, headers: dict, timeout: float):
+            return FakeResponse()
+
+    monkeypatch.setattr(ua_mod, "get_backend_client", lambda: FakeClient())
+
+    album_res = await skill.filter_catalog(category="album", q="집")
+    assert album_res["count"] == 2
+    items = album_res["data"]["items"]
+
+    # 실물 판본이 있는 앨범: 대표 판본 ID(52)를 detailId / cardTarget으로 사용
+    assert items[0]["albumId"] == 38
+    assert items[0]["detailId"] == 52
+    assert items[0]["cardTarget"] == "card:/album/52"
+
+    # 디지털 전용 앨범: 앨범 ID(99)를 detailId / cardTarget으로 사용
+    assert items[1]["albumId"] == 99
+    assert items[1]["detailId"] == 99
+    assert items[1]["cardTarget"] == "card:/album/99"
+
+
 
 
 

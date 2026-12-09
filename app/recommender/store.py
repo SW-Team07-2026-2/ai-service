@@ -16,6 +16,7 @@ __all__ = [
     "make_popular_cache_key",
     "make_fandom_trend_key",
     "make_global_trend_key",
+    "make_global_trend_sync_lock_key",
     "make_index_version_key",
     "make_artist_boosts_key",
     "get_user_taste",
@@ -26,6 +27,7 @@ __all__ = [
     "invalidate_user_candidates",
     "acquire_candidate_lock",
     "release_candidate_lock",
+    "acquire_global_trend_sync_lock",
     "get_cached_popular",
     "cache_popular",
     "clear_popular_cache",
@@ -79,6 +81,10 @@ def make_fandom_trend_key(artist_id: int) -> str:
 
 def make_global_trend_key(category: RecommendCategory) -> str:
     return f"rec:trend:global:{category}"
+
+
+def make_global_trend_sync_lock_key() -> str:
+    return "rec:trend:global:sync:lock"
 
 
 def make_index_version_key() -> str:
@@ -201,6 +207,21 @@ async def release_candidate_lock(user_uuid: str, category: RecommendCategory) ->
         await get_client().delete(make_candidate_lock_key(user_uuid, category))
     except Exception:
         pass
+
+
+async def acquire_global_trend_sync_lock() -> bool:
+    """멀티 Pod 환경에서 전 회원 글로벌 트렌드 주기 재집계 중복 실행 방지용 리스 락"""
+    try:
+        return bool(
+            await get_client().set(
+                make_global_trend_sync_lock_key(),
+                "1",
+                nx=True,
+                ex=constant.REC_GLOBAL_TREND_LOCK_TTL_SECONDS,
+            )
+        )
+    except Exception:
+        return False
 
 
 async def get_cached_popular(category: RecommendCategory) -> list[dict[str, Any]] | None:

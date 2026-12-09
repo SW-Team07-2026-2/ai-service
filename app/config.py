@@ -154,6 +154,8 @@ class Constants:
     REC_USER_TASTE_TTL: int = 60 * 60 * 24  # 유저 취향 Redis 캐시 TTL (24시간)
     REC_WRITEBACK_INTERVAL_SECONDS: int = 60 * 15  # Write-Back DB 백업 주기 (15분)
     REC_CATALOG_SYNC_INTERVAL_SECONDS: int = 60 * 60  # 카탈로그 자동 재동기화 주기 (1시간)
+    REC_GLOBAL_TREND_SYNC_INTERVAL_SECONDS: int = 60  # 전 회원 글로벌 트렌드 재집계 주기 (1분)
+    REC_GLOBAL_TREND_LOCK_TTL_SECONDS: int = 50  # 글로벌 트렌드 재집계 멀티 Pod 중복 실행 방지 락 TTL (초)
     REC_RECOVERY_RETRY_INTERVAL_SECONDS: int = 30  # 필수 데이터 미준비 시 자동 복구 재시도 주기 (30초)
     REC_AUTO_SYNC_ON_STARTUP: bool = True  # 기동 시 아티팩트 없으면 자동 동기화
     REC_MAX_ARTIST_PER_PAGE: int = 2  # 화면 내 같은 아티스트 최대 노출 수 (Diversity Cap)

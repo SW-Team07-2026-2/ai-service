@@ -152,6 +152,26 @@ async def _writeback_loop() -> None:
             logger.warning(f"[Recommender Write-Back 루프 오류]: {e}")
 
 
+async def _global_trend_sync_loop() -> None:
+    """1분 주기로 최근 14일 전 회원 행동 메트릭을 재집계해 글로벌 트렌드 · 인기 피드 최신화"""
+    while True:
+        await asyncio.sleep(constant.REC_GLOBAL_TREND_SYNC_INTERVAL_SECONDS)
+        if not get_item_index().is_ready or not ingest_client.is_ingest_configured():
+            continue
+        if not await server_redis.ping():
+            continue
+        if not await store.acquire_global_trend_sync_lock():
+            continue
+        try:
+            applied = await bootstrap_global_trends(days=14)
+            if applied > 0:
+                await clear_popular_cache()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Recommender 글로벌 트렌드 주기 재집계 오류]: {e}")
+
+
 async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
     """기동 직후 및 주기적 카탈로그 동기화 — Redis 불가 시 수집/임베딩을 생략하고 복구 시 자동 재개"""
     global _last_sync_error
@@ -251,6 +271,7 @@ async def startup() -> None:
 
     if not _scheduler_tasks:
         _scheduler_tasks.append(asyncio.create_task(_writeback_loop()))
+        _scheduler_tasks.append(asyncio.create_task(_global_trend_sync_loop()))
         _scheduler_tasks.append(
             asyncio.create_task(
                 _catalog_sync_loop(

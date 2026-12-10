@@ -27,6 +27,7 @@ def compute_embed_hash(text_doc: str) -> str:
 __all__ = [
     "fetch_all_catalog_records",
     "sync_catalog_to_index",
+    "sync_availability_to_index",
     "upsert_single_item_from_backend",
 ]
 
@@ -397,6 +398,227 @@ async def sync_catalog_to_index(*, save_artifact: bool = True) -> int:
     return len(records)
 
 
+def _is_option_sold_out(opt: dict[str, Any]) -> bool:
+    if bool(opt.get("soldOut", False)):
+        return True
+    for stock_key in ("qty", "stock", "stockQuantity"):
+        val = opt.get(stock_key)
+        if isinstance(val, int) and val <= 0:
+            return True
+    return False
+
+
+def _extract_product_availability(detail: dict[str, Any]) -> tuple[bool, int | None]:
+    """상품 상세 응답(GET /api/catalog/products/{id})에서 목록 DTO 호환 soldOut · minPrice 추출"""
+    raw_options = detail.get("options")
+    options = [o for o in raw_options if isinstance(o, dict)] if isinstance(raw_options, list) else []
+
+    if options:
+        sold_out = all(_is_option_sold_out(o) for o in options)
+    else:
+        sold_out = bool(detail.get("soldOut", False))
+
+    min_price: int | None = None
+    raw_min = detail.get("minPrice")
+    if isinstance(raw_min, (int, float)):
+        min_price = int(raw_min)
+    else:
+        avail_prices = [
+            int(o["price"])
+            for o in options
+            if not _is_option_sold_out(o) and isinstance(o.get("price"), (int, float))
+        ]
+        all_prices = [
+            int(o["price"])
+            for o in options
+            if isinstance(o.get("price"), (int, float))
+        ]
+        candidates = avail_prices or all_prices
+        if candidates:
+            min_price = min(candidates)
+        elif isinstance(detail.get("price"), (int, float)):
+            min_price = int(detail["price"])
+
+    return sold_out, min_price
+
+
+async def sync_availability_to_index(*, save_artifact: bool = True) -> int:
+    """임베딩 API 호출 없이 굿즈·피지컬 앨범·공연의 품절/판매상태/최저가 변경분만 경량 동기화.
+
+    - 변경된 항목만 인메모리 인덱스와 Qdrant에 부분 Upsert하고 인덱스 버전을 올려 전 Pod에 전파한다.
+    - 변경이 0건이면 Qdrant 쓰기 및 버전 증가를 생략한다.
+    """
+    idx = get_item_index()
+    if not idx.is_ready:
+        return 0
+
+    goods_list, physicals_list, concerts_list = await asyncio.gather(
+        _fetch_paginated("/api/catalog/goods"),
+        _fetch_paginated("/api/catalog/physical-albums"),
+        _fetch_paginated("/api/concerts"),
+    )
+
+    changed_map: dict[str, ItemRecord] = {}
+
+    # 1. 굿즈 품절 · 최저가 반영
+    for item in goods_list:
+        gid = item.get("id")
+        if gid is None:
+            continue
+        key = f"GOODS:{int(gid)}"
+        old = idx.get_item_meta(key)
+        if old is None:
+            continue
+        new_sold_out = bool(item.get("soldOut", False))
+        new_is_active = not new_sold_out
+        old_sold_out = bool(old.payload.get("soldOut", not old.is_active))
+        new_min_price = item.get("minPrice")
+        old_min_price = old.payload.get("minPrice")
+
+        if (
+            old.is_active != new_is_active
+            or old_sold_out != new_sold_out
+            or (new_min_price is not None and old_min_price != new_min_price)
+        ):
+            next_payload = dict(old.payload)
+            next_payload["soldOut"] = new_sold_out
+            if new_min_price is not None:
+                next_payload["minPrice"] = new_min_price
+            changed_map[key] = old.model_copy(
+                update={"is_active": new_is_active, "payload": next_payload}
+            )
+
+    # 2. 피지컬 앨범 품절 · 최저가 (+ 형제 판본 albumMeta.physicalAlbums 동기화)
+    physical_state_by_id: dict[int, tuple[bool, Any]] = {}
+    for item in physicals_list:
+        pid = item.get("id")
+        if pid is None:
+            continue
+        pid_int = int(pid)
+        new_sold_out = bool(item.get("soldOut", False))
+        new_min_price = item.get("minPrice")
+        physical_state_by_id[pid_int] = (new_sold_out, new_min_price)
+
+        key = f"PHYSICAL_ALBUM:{pid_int}"
+        old = idx.get_item_meta(key)
+        if old is None:
+            continue
+        new_is_active = not new_sold_out
+        old_sold_out = bool(old.payload.get("soldOut", not old.is_active))
+        old_min_price = old.payload.get("minPrice")
+
+        if (
+            old.is_active != new_is_active
+            or old_sold_out != new_sold_out
+            or (new_min_price is not None and old_min_price != new_min_price)
+        ):
+            next_payload = dict(old.payload)
+            next_payload["soldOut"] = new_sold_out
+            if new_min_price is not None:
+                next_payload["minPrice"] = new_min_price
+            changed_map[key] = old.model_copy(
+                update={"is_active": new_is_active, "payload": next_payload}
+            )
+
+    if physical_state_by_id:
+        for old in idx.all_records:
+            if old.target_type != "PHYSICAL_ALBUM":
+                continue
+            base_rec = changed_map.get(old.item_key, old)
+            album_meta = base_rec.payload.get("albumMeta")
+            if not isinstance(album_meta, dict):
+                continue
+            siblings = album_meta.get("physicalAlbums")
+            if not isinstance(siblings, list) or not siblings:
+                continue
+            meta_changed = False
+            updated_siblings: list[Any] = []
+            for sib in siblings:
+                if not isinstance(sib, dict) or sib.get("id") is None:
+                    updated_siblings.append(sib)
+                    continue
+                sib_id = int(sib["id"])
+                latest = physical_state_by_id.get(sib_id)
+                if latest is None:
+                    updated_siblings.append(sib)
+                    continue
+                sib_sold_out, sib_min_price = latest
+                if bool(sib.get("soldOut", False)) != sib_sold_out or (
+                    sib_min_price is not None and sib.get("minPrice") != sib_min_price
+                ):
+                    meta_changed = True
+                    next_sib = dict(sib)
+                    next_sib["soldOut"] = sib_sold_out
+                    if sib_min_price is not None:
+                        next_sib["minPrice"] = sib_min_price
+                    updated_siblings.append(next_sib)
+                else:
+                    updated_siblings.append(sib)
+            if meta_changed:
+                next_payload = dict(base_rec.payload)
+                next_payload["albumMeta"] = {**album_meta, "physicalAlbums": updated_siblings}
+                changed_map[old.item_key] = base_rec.model_copy(update={"payload": next_payload})
+
+    # 3. 공연 예매 상태(ON_SALE / SCHEDULED / CLOSED) 반영
+    for concert in concerts_list:
+        cid = concert.get("id")
+        if cid is None:
+            continue
+        key = f"CONCERT:{int(cid)}"
+        old = idx.get_item_meta(key)
+        if old is None:
+            continue
+        new_sale_status = str(concert.get("saleStatus") or "ON_SALE").upper()
+        new_is_active = new_sale_status != "CLOSED"
+        old_sale_status = str(
+            old.payload.get("saleStatus") or ("ON_SALE" if old.is_active else "CLOSED")
+        ).upper()
+        if old.is_active != new_is_active or old_sale_status != new_sale_status:
+            next_payload = dict(old.payload)
+            next_payload["saleStatus"] = new_sale_status
+            changed_map[key] = old.model_copy(
+                update={"is_active": new_is_active, "payload": next_payload}
+            )
+
+    if not changed_map:
+        return 0
+
+    changed_records: list[ItemRecord] = []
+    changed_text_vecs: list[np.ndarray] = []
+    changed_rec_vecs: list[np.ndarray] = []
+
+    for key, rec in changed_map.items():
+        t_vec = idx.get_text_vector(key)
+        r_vec = idx.get_rec_vector(key)
+        if t_vec is None or r_vec is None:
+            continue
+        idx.upsert_item(rec, t_vec, r_vec)
+        changed_records.append(rec)
+        changed_text_vecs.append(t_vec)
+        changed_rec_vecs.append(r_vec)
+
+    if not changed_records:
+        return 0
+
+    if save_artifact:
+        upserted = await qdrant_store.upsert_items(
+            changed_records,
+            np.stack(changed_text_vecs, axis=0),
+            np.stack(changed_rec_vecs, axis=0),
+        )
+        if upserted <= 0:
+            raise RuntimeError("Qdrant 경량 재고·상태 동기화 저장에 실패했습니다.")
+        new_ver = await store.bump_index_version()
+        if new_ver > 0:
+            idx.set_version(new_ver)
+
+    logger.info(
+        f"[경량 재고·상태 동기화 완료] 변경 {len(changed_records)}건 "
+        f"(keys={[r.item_key for r in changed_records[:5]]}, v{idx.version})"
+    )
+    return len(changed_records)
+
+
 async def _fetch_single_artist_attributes(artist_id: int) -> tuple[str | None, str | None]:
     """단건 아티스트 upsert 시 목록 API(ids 필터 1회)로 gender · composition 속성 조회
     (상세 API GET /api/catalog/artists/{id} 에는 gender/composition이 미포함)"""
@@ -473,12 +695,37 @@ async def upsert_single_item_from_backend(
         if not detail:
             return None
         aid = int(detail["artistId"]) if detail.get("artistId") is not None else None
-        options = detail.get("options") or []
-        sold_out = all(bool(o.get("soldOut", False)) for o in options) if options else False
+        sold_out, min_price = _extract_product_availability(detail)
+        payload: dict[str, Any] = dict(detail)
+        payload["soldOut"] = sold_out
+        if min_price is not None:
+            payload["minPrice"] = min_price
+
         if target_type == "PHYSICAL_ALBUM":
             alb_id = detail.get("albumId")
             alb_detail = await _fetch_detail(f"/api/catalog/albums/{alb_id}") if alb_id else None
             doc, genres, moods = build_physical_album_doc(detail, alb_detail)
+            if alb_detail:
+                sibling_physicals = alb_detail.get("physicalAlbums") or []
+                payload["albumMeta"] = {
+                    "title": alb_detail.get("title"),
+                    "type": alb_detail.get("type"),
+                    "thumbnailUrl": alb_detail.get("thumbnailUrl"),
+                    "physicalAlbums": [
+                        {
+                            "id": p.get("id"),
+                            "albumId": p.get("albumId") or alb_id,
+                            "name": p.get("name"),
+                            "format": p.get("format"),
+                            "thumbnailUrl": p.get("thumbnailUrl"),
+                            "mediaImageUrl": p.get("mediaImageUrl"),
+                            "minPrice": p.get("minPrice"),
+                            "soldOut": p.get("soldOut"),
+                        }
+                        for p in sibling_physicals[:4]
+                        if isinstance(p, dict) and p.get("id") is not None
+                    ],
+                }
         else:
             doc = build_goods_doc(detail)
             genres, moods = [], []
@@ -493,7 +740,7 @@ async def upsert_single_item_from_backend(
             is_active=not sold_out,
             released_at=detail.get("releasedAt"),
             text_doc=doc,
-            payload=detail,
+            payload=payload,
         )
 
     elif target_type == "CONCERT":
@@ -524,16 +771,24 @@ async def upsert_single_item_from_backend(
         return None
 
     record.embed_hash = compute_embed_hash(record.text_doc)
-    text_vecs = await embed_texts([record.text_doc], task_type="RETRIEVAL_DOCUMENT", batch_size=1)
     idx = get_item_index()
-    idx.upsert_item(record, text_vecs[0])
+    old_meta = idx.get_item_meta(record.item_key)
+    old_t = idx.get_text_vector(record.item_key)
+    old_r = idx.get_rec_vector(record.item_key)
+
+    if old_meta is not None and old_meta.embed_hash == record.embed_hash and old_t is not None:
+        t_vec = old_t
+        r_vec = old_r if old_r is not None else project_text_to_rec(t_vec, idx.projector)
+    else:
+        text_vecs = await embed_texts([record.text_doc], task_type="RETRIEVAL_DOCUMENT", batch_size=1)
+        t_vec = text_vecs[0]
+        r_vec = old_r if old_r is not None else project_text_to_rec(t_vec, idx.projector)
+
+    idx.upsert_item(record, t_vec, r_vec)
     if save_artifact:
-        r_vec = idx.get_rec_vector(record.item_key)
-        if r_vec is None:
-            r_vec = project_text_to_rec(text_vecs[0], idx.projector)
         upserted = await qdrant_store.upsert_items(
             [record],
-            text_vecs[0].reshape(1, -1),
+            t_vec.reshape(1, -1),
             r_vec.reshape(1, -1),
         )
         if upserted <= 0:

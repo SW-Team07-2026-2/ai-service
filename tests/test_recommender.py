@@ -1107,6 +1107,101 @@ def test_artist_soft_boost_across_categories_and_admin_api(monkeypatch):
         assert pop_restored["items"][0]["item_id"] == 1
 
 
+async def test_upsert_single_goods_sets_sold_out_and_min_price_in_payload(monkeypatch):
+    """단건 GOODS upsert 시 상세 API options 기반 soldOut · minPrice가 payload에 정상 반영되어야 한다."""
+    from app.recommender import catalog_sync, qdrant_store
+
+    idx = _build_demo_index()
+    monkeypatch.setattr(catalog_sync, "get_item_index", lambda: idx)
+
+    async def fake_fetch_detail(path: str):
+        assert path == "/api/catalog/products/101"
+        return {
+            "id": 101,
+            "artistId": 1,
+            "artistName": "한로로",
+            "name": "한로로 키링",
+            "category": "KEYRING",
+            "options": [
+                {"id": 1, "name": "기본", "price": 12000, "qty": 0, "soldOut": True},
+            ],
+        }
+
+    upserted_batches: list[list[str]] = []
+
+    async def fake_qdrant_upsert(records, text_mat, rec_mat):
+        upserted_batches.append([r.item_key for r in records])
+        return len(records)
+
+    async def fake_embed(texts, **kwargs):
+        return np.ones((len(texts), 768), dtype=np.float32)
+
+    monkeypatch.setattr(catalog_sync, "_fetch_detail", fake_fetch_detail)
+    monkeypatch.setattr(catalog_sync, "embed_texts", fake_embed)
+    monkeypatch.setattr(qdrant_store, "upsert_items", fake_qdrant_upsert)
+
+    rec = await catalog_sync.upsert_single_item_from_backend("GOODS", 101, save_artifact=True)
+    assert rec is not None
+    assert rec.is_active is False
+    assert rec.payload["soldOut"] is True
+    assert rec.payload["minPrice"] == 12000
+    assert upserted_batches == [["GOODS:101"]]
+
+    # 인덱스에도 즉시 반영되어 인기/추천 응답의 data.soldOut이 True로 내려가야 함
+    updated = idx.get_item_meta("GOODS:101")
+    assert updated is not None
+    assert updated.is_active is False
+    assert updated.payload["soldOut"] is True
+
+
+async def test_sync_availability_updates_only_changed_items_without_embedding(monkeypatch):
+    """경량 재고·상태 동기화는 임베딩 없이 품절/마감 변경분만 인메모리 + Qdrant에 반영해야 한다."""
+    from app.recommender import catalog_sync, qdrant_store
+
+    idx = _build_demo_index()
+    monkeypatch.setattr(catalog_sync, "get_item_index", lambda: idx)
+
+    async def forbid_embed(*args, **kwargs):
+        raise AssertionError("경량 상태 동기화에서 embed_texts가 호출되면 안 됩니다.")
+
+    async def fake_fetch_paginated(path: str, **kwargs):
+        if path == "/api/catalog/goods":
+            return [{"id": 101, "soldOut": True, "minPrice": 15000}]
+        if path == "/api/catalog/physical-albums":
+            return [{"id": 10, "soldOut": True, "minPrice": 35000}]
+        if path == "/api/concerts":
+            return [{"id": 201, "saleStatus": "CLOSED"}]
+        return []
+
+    upserted_keys: list[list[str]] = []
+
+    async def fake_qdrant_upsert(records, text_mat, rec_mat):
+        upserted_keys.append(sorted(r.item_key for r in records))
+        return len(records)
+
+    monkeypatch.setattr(catalog_sync, "embed_texts", forbid_embed)
+    monkeypatch.setattr(catalog_sync, "_fetch_paginated", fake_fetch_paginated)
+    monkeypatch.setattr(qdrant_store, "upsert_items", fake_qdrant_upsert)
+
+    changed_count = await catalog_sync.sync_availability_to_index(save_artifact=True)
+    assert changed_count == 3
+    assert upserted_keys == [["CONCERT:201", "GOODS:101", "PHYSICAL_ALBUM:10"]]
+
+    g = idx.get_item_meta("GOODS:101")
+    assert g is not None and g.is_active is False and g.payload["soldOut"] is True and g.payload["minPrice"] == 15000
+
+    c = idx.get_item_meta("CONCERT:201")
+    assert c is not None and c.is_active is False and c.payload["saleStatus"] == "CLOSED"
+
+    a = idx.get_item_meta("PHYSICAL_ALBUM:10")
+    assert a is not None and a.is_active is False and a.payload["soldOut"] is True
+
+    # 동일 상태로 한 번 더 실행하면 변경 0건 -> Qdrant 호출 없음
+    second_count = await catalog_sync.sync_availability_to_index(save_artifact=True)
+    assert second_count == 0
+    assert len(upserted_keys) == 1
+
+
 
 
 

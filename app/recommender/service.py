@@ -11,7 +11,11 @@ import numpy as np
 from app.config import KST, constant, logger, setting, to_kst
 from app.server import redis as server_redis
 from . import ingest_client, qdrant_store, store
-from .catalog_sync import sync_catalog_to_index, upsert_single_item_from_backend
+from .catalog_sync import (
+    sync_availability_to_index,
+    sync_catalog_to_index,
+    upsert_single_item_from_backend,
+)
 from .embedding import embed_query, l2_normalize
 from .index import get_item_index
 from .schemas import (
@@ -172,6 +176,28 @@ async def _global_trend_sync_loop() -> None:
             logger.warning(f"[Recommender 글로벌 트렌드 주기 재집계 오류]: {e}")
 
 
+async def _availability_sync_loop() -> None:
+    """1분 주기로 굿즈·피지컬 앨범·공연의 품절/판매상태/최저가 변경분만 경량 동기화"""
+    while True:
+        await asyncio.sleep(constant.REC_AVAILABILITY_SYNC_INTERVAL_SECONDS)
+        if not get_item_index().is_ready:
+            continue
+        if not await server_redis.ping():
+            continue
+        if not await qdrant_store.ping():
+            continue
+        if not await store.acquire_availability_sync_lock():
+            continue
+        try:
+            updated = await sync_availability_to_index(save_artifact=True)
+            if updated > 0:
+                await clear_popular_cache()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Recommender 경량 재고·상태 동기화 오류]: {e}")
+
+
 async def _catalog_sync_loop(*, run_immediately: bool = False) -> None:
     """기동 직후 및 주기적 카탈로그 동기화 — Redis 불가 시 수집/임베딩을 생략하고 복구 시 자동 재개"""
     global _last_sync_error
@@ -272,6 +298,7 @@ async def startup() -> None:
     if not _scheduler_tasks:
         _scheduler_tasks.append(asyncio.create_task(_writeback_loop()))
         _scheduler_tasks.append(asyncio.create_task(_global_trend_sync_loop()))
+        _scheduler_tasks.append(asyncio.create_task(_availability_sync_loop()))
         _scheduler_tasks.append(
             asyncio.create_task(
                 _catalog_sync_loop(

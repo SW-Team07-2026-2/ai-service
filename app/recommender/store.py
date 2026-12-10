@@ -17,6 +17,7 @@ __all__ = [
     "make_fandom_trend_key",
     "make_global_trend_key",
     "make_global_trend_sync_lock_key",
+    "make_availability_sync_lock_key",
     "make_index_version_key",
     "make_artist_boosts_key",
     "get_user_taste",
@@ -28,6 +29,7 @@ __all__ = [
     "acquire_candidate_lock",
     "release_candidate_lock",
     "acquire_global_trend_sync_lock",
+    "acquire_availability_sync_lock",
     "get_cached_popular",
     "cache_popular",
     "clear_popular_cache",
@@ -85,6 +87,10 @@ def make_global_trend_key(category: RecommendCategory) -> str:
 
 def make_global_trend_sync_lock_key() -> str:
     return "rec:trend:global:sync:lock"
+
+
+def make_availability_sync_lock_key() -> str:
+    return "rec:avail:sync:lock"
 
 
 def make_index_version_key() -> str:
@@ -218,6 +224,21 @@ async def acquire_global_trend_sync_lock() -> bool:
                 "1",
                 nx=True,
                 ex=constant.REC_GLOBAL_TREND_LOCK_TTL_SECONDS,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def acquire_availability_sync_lock() -> bool:
+    """멀티 Pod 환경에서 품절·판매상태 경량 동기화 중복 실행 방지용 리스 락"""
+    try:
+        return bool(
+            await get_client().set(
+                make_availability_sync_lock_key(),
+                "1",
+                nx=True,
+                ex=constant.REC_AVAILABILITY_LOCK_TTL_SECONDS,
             )
         )
     except Exception:

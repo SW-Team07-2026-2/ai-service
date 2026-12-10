@@ -156,6 +156,8 @@ class Constants:
     REC_CATALOG_SYNC_INTERVAL_SECONDS: int = 60 * 60  # 카탈로그 자동 재동기화 주기 (1시간)
     REC_GLOBAL_TREND_SYNC_INTERVAL_SECONDS: int = 60  # 전 회원 글로벌 트렌드 재집계 주기 (1분)
     REC_GLOBAL_TREND_LOCK_TTL_SECONDS: int = 50  # 글로벌 트렌드 재집계 멀티 Pod 중복 실행 방지 락 TTL (초)
+    REC_AVAILABILITY_SYNC_INTERVAL_SECONDS: int = 60  # 품절·판매상태·가격 경량 동기화 주기 (1분, 임베딩 없음)
+    REC_AVAILABILITY_LOCK_TTL_SECONDS: int = 50  # 경량 상태 동기화 멀티 Pod 중복 실행 방지 락 TTL (초)
     REC_RECOVERY_RETRY_INTERVAL_SECONDS: int = 30  # 필수 데이터 미준비 시 자동 복구 재시도 주기 (30초)
     REC_AUTO_SYNC_ON_STARTUP: bool = True  # 기동 시 아티팩트 없으면 자동 동기화
     REC_MAX_ARTIST_PER_PAGE: int = 2  # 화면 내 같은 아티스트 최대 노출 수 (Diversity Cap)

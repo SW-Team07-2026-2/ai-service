@@ -12,6 +12,7 @@ from app.config import KST, constant, logger, setting, to_kst
 from app.server import redis as server_redis
 from . import ingest_client, qdrant_store, store
 from .catalog_sync import (
+    refresh_single_item_availability,
     sync_availability_to_index,
     sync_catalog_to_index,
     upsert_single_item_from_backend,
@@ -821,13 +822,35 @@ async def semantic_search(
 
 
 async def apply_feedback(user_uuid: str, feedback: FeedbackRequest) -> None:
-    """실시간 행동 피드백을 유저 취향 좌표 · 친화도 · 피로도/Sticky · 트렌드에 즉시 반영"""
+    """실시간 행동 피드백을 유저 취향 좌표 · 친화도 · 피로도/Sticky · 트렌드에 즉시 반영.
+
+    PURCHASE / BOOKING 피드백 수신 시 해당 상품·공연 1건의 백엔드 재고·예매 상태(soldOut·saleStatus)를
+    임베딩 없이 즉시 재조회해 추천/인기 피드에 실시간 반영합니다.
+    """
     await apply_feedback_to_user(
         user_uuid,
         feedback,
         get_item_index(),
         refresh_interval=METRICS_REFRESH_INTERVAL_SECONDS,
     )
+    if feedback.metric_type in ("PURCHASE", "BOOKING") and feedback.target_type in (
+        "GOODS",
+        "PHYSICAL_ALBUM",
+        "CONCERT",
+    ):
+        try:
+            updated = await refresh_single_item_availability(
+                feedback.target_type,
+                feedback.target_id,
+                save_artifact=True,
+            )
+            if updated > 0:
+                await clear_popular_cache()
+        except Exception as e:
+            logger.warning(
+                f"[결제/예매 실시간 재고 갱신 실패 — 주기 동기화로 복구 예정] "
+                f"{feedback.target_type}:{feedback.target_id}: {e}"
+            )
 
 
 async def bootstrap_global_trends(

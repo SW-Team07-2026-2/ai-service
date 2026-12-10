@@ -254,6 +254,9 @@ def _setup_recommender_env(monkeypatch, tmp_path):
     async def noop_close():
         return None
 
+    async def noop_fetch_detail(_path: str):
+        return None
+
     monkeypatch.setattr(server_redis, "ping", noop_ping)
     monkeypatch.setattr(server_redis, "close", noop_close)
     monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: fake_qdrant)
@@ -263,6 +266,10 @@ def _setup_recommender_env(monkeypatch, tmp_path):
     monkeypatch.setattr(embedding, "get_client", lambda: fake_redis)
     monkeypatch.setattr(service, "get_item_index", lambda: demo_idx)
     monkeypatch.setattr(index, "_item_index", demo_idx)
+    from app.recommender import catalog_sync as _catalog_sync
+
+    monkeypatch.setattr(_catalog_sync, "_fetch_detail", noop_fetch_detail)
+    _catalog_sync._recent_single_availability_refresh.clear()
     monkeypatch.setattr(constant, "REC_AUTO_SYNC_ON_STARTUP", False)
     monkeypatch.setattr(setting, "QDRANT_URL", "https://test.qdrant.local")
     monkeypatch.setattr(setting, "QDRANT_API_KEY", "test-qdrant-key")
@@ -1200,6 +1207,123 @@ async def test_sync_availability_updates_only_changed_items_without_embedding(mo
     second_count = await catalog_sync.sync_availability_to_index(save_artifact=True)
     assert second_count == 0
     assert len(upserted_keys) == 1
+
+
+async def test_purchase_feedback_immediately_refreshes_sold_out_and_clears_popular_cache(monkeypatch):
+    """PURCHASE 피드백 수신 시 해당 상품 1건만 임베딩 없이 백엔드 재조회해 품절 상태와 인기 캐시를 즉시 갱신해야 한다."""
+    from app.recommender import catalog_sync, qdrant_store, service
+
+    idx = _build_demo_index()
+    monkeypatch.setattr(catalog_sync, "get_item_index", lambda: idx)
+    monkeypatch.setattr(service, "get_item_index", lambda: idx)
+    catalog_sync._recent_single_availability_refresh.clear()
+
+    async def forbid_embed(*args, **kwargs):
+        raise AssertionError("실시간 단건 재고 갱신에서 embed_texts가 호출되면 안 됩니다.")
+
+    async def fake_fetch_detail(path: str):
+        assert path == "/api/catalog/products/101"
+        return {
+            "id": 101,
+            "name": "한로로 키링",
+            "options": [
+                {"id": 1, "name": "기본", "price": 12000, "qty": 0, "soldOut": True},
+            ],
+        }
+
+    upserted_keys: list[list[str]] = []
+    popular_cleared = 0
+
+    async def fake_qdrant_upsert(records, text_mat, rec_mat):
+        upserted_keys.append([r.item_key for r in records])
+        return len(records)
+
+    async def fake_clear_popular():
+        nonlocal popular_cleared
+        popular_cleared += 1
+
+    monkeypatch.setattr(catalog_sync, "embed_texts", forbid_embed)
+    monkeypatch.setattr(catalog_sync, "_fetch_detail", fake_fetch_detail)
+    monkeypatch.setattr(qdrant_store, "upsert_items", fake_qdrant_upsert)
+    monkeypatch.setattr(service, "clear_popular_cache", fake_clear_popular)
+
+    await service.apply_feedback(
+        user_uuid="user-realtime-1",
+        feedback=FeedbackRequest(
+            target_type="GOODS",
+            target_id=101,
+            metric_type="PURCHASE",
+            metric_value=1.0,
+        ),
+    )
+
+    updated = idx.get_item_meta("GOODS:101")
+    assert updated is not None
+    assert updated.is_active is False
+    assert updated.payload["soldOut"] is True
+    assert updated.payload["minPrice"] == 12000
+    assert upserted_keys == [["GOODS:101"]]
+    assert popular_cleared == 1
+
+
+async def test_refresh_single_item_availability_resolves_physical_album_and_updates_siblings(monkeypatch):
+    """GOODS로 전달된 productId라도 인덱스에 PHYSICAL_ALBUM으로 있으면 자동 매칭하고 형제 albumMeta도 갱신해야 한다."""
+    from app.recommender import catalog_sync, qdrant_store
+
+    idx = _build_demo_index()
+    # PHYSICAL_ALBUM:10 에 albumMeta.physicalAlbums 시딩
+    rec10 = idx.get_item_meta("PHYSICAL_ALBUM:10")
+    assert rec10 is not None
+    patched10 = rec10.model_copy(
+        update={
+            "payload": {
+                **rec10.payload,
+                "soldOut": False,
+                "albumMeta": {
+                    "title": "Demo Album",
+                    "physicalAlbums": [
+                        {"id": 10, "format": "LP", "soldOut": False, "minPrice": 32000},
+                    ],
+                },
+            }
+        }
+    )
+    t_vec = idx.get_text_vector("PHYSICAL_ALBUM:10")
+    r_vec = idx.get_rec_vector("PHYSICAL_ALBUM:10")
+    assert t_vec is not None and r_vec is not None
+    idx.upsert_item(patched10, t_vec, r_vec)
+
+    monkeypatch.setattr(catalog_sync, "get_item_index", lambda: idx)
+    catalog_sync._recent_single_availability_refresh.clear()
+
+    async def fake_fetch_detail(path: str):
+        assert path == "/api/catalog/products/10"
+        return {
+            "id": 10,
+            "options": [
+                {"id": 99, "name": "LP", "price": 32000, "qty": 0, "soldOut": True},
+            ],
+        }
+
+    upserted_keys: list[list[str]] = []
+
+    async def fake_qdrant_upsert(records, text_mat, rec_mat):
+        upserted_keys.append([r.item_key for r in records])
+        return len(records)
+
+    monkeypatch.setattr(catalog_sync, "_fetch_detail", fake_fetch_detail)
+    monkeypatch.setattr(qdrant_store, "upsert_items", fake_qdrant_upsert)
+
+    # GOODS로 호출해도 PHYSICAL_ALBUM:10 자동 매칭
+    changed = await catalog_sync.refresh_single_item_availability("GOODS", 10, save_artifact=True)
+    assert changed == 1
+    assert upserted_keys == [["PHYSICAL_ALBUM:10"]]
+
+    after = idx.get_item_meta("PHYSICAL_ALBUM:10")
+    assert after is not None
+    assert after.is_active is False
+    assert after.payload["soldOut"] is True
+    assert after.payload["albumMeta"]["physicalAlbums"][0]["soldOut"] is True
 
 
 
